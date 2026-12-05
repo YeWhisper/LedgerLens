@@ -1,0 +1,43 @@
+name: ledgerlens
+services:
+  migrate:
+    image: ledgerlens:2.0.0
+    build: .
+    command: ["migrate"]
+    environment:
+      DB_URL: ${DB_URL:?required}
+      DB_USER: ${MIGRATION_DB_USER:?required}
+      DB_PASSWORD: ${MIGRATION_DB_PASSWORD:?required}
+      DB_RUNTIME_ROLE: ${DB_USER:?required}
+    restart: "no"
+  api:
+    image: ledgerlens:2.0.0
+    build: .
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      DB_URL: ${DB_URL:?required}
+      DB_USER: ${DB_USER:?required}
+      DB_PASSWORD: ${DB_PASSWORD:?required}
+      JWT_ISSUER: ${JWT_ISSUER:?required}
+      JWT_JWKS_URI: ${JWT_JWKS_URI:?required}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-ledgerlens}
+      MODEL_ORIGIN: ${MODEL_ORIGIN:?required}
+      MODEL_PATH: ${MODEL_PATH:-/v1/chat/completions}
+      MODEL_NAME: ${MODEL_NAME:?required}
+      MODEL_API_KEY: ${MODEL_API_KEY:?required}
+    volumes:
+      - ledger_logs:/app/logs
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+    stop_grace_period: 65s
+    restart: unless-stopped
+
+volumes:
+  ledger_logs: {}

@@ -1,0 +1,97 @@
+package cn.ledgerlens.intelligence;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+final class Data {
+    static final ObjectMapper JSON = new ObjectMapper().findAndRegisterModules();
+
+    private Data() {
+    }
+
+    static JsonNode yaml(String file) {
+        try (var in = new ClassPathResource("intelligence/" + file).getInputStream()) {
+            return new YAMLMapper().readTree(in);
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot read bundled asset " + file, e);
+        }
+    }
+
+    static String document(String name) {
+        if (!name.matches("[a-z][a-z0-9-]{0,63}"))
+            throw bad("INVALID_SKILL_RESOURCE");
+        try (var in = new ClassPathResource("intelligence/" + name + "/SKILL.md").getInputStream()) {
+            return new String(in.readNBytes(16000), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw bad("SKILL_RESOURCE_MISSING");
+        }
+    }
+
+    static List<String> strings(JsonNode x) {
+        if (!x.isArray())
+            return List.of();
+        var list = new ArrayList<String>();
+        for (var v : x)
+            if (v.isTextual() && !v.asText().isBlank())
+                list.add(v.asText());
+        return List.copyOf(list);
+    }
+
+    static Map<String, JsonNode> fields(JsonNode n) {
+        Map<String, JsonNode> map = new LinkedHashMap<>();
+        n.fields().forEachRemaining(e -> map.put(e.getKey(), e.getValue()));
+        return map;
+    }
+
+    static String cut(String value, int len) {
+        return value.length() <= len ? value : value.substring(0, len);
+    }
+
+    static String json(Object o) {
+        try {
+            return JSON.writeValueAsString(o);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // 从 JSON 对象得到稳定顺序，避免同一组嵌套参数仅因字段顺序变化而触发第二次业务调用。
+    static String operationKey(UUID turn, String name, JsonNode skill, JsonNode tool, Map<String, Object> args) {
+        var values = JSON.convertValue(Arrays.asList(turn, name, skill, tool, args), Object.class);
+        try {
+            return MemoryStore.digest(
+                JSON.writer(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsString(values));
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Invalid tool arguments", e);
+        }
+    }
+
+    static JsonNode parse(String s) {
+        try {
+            return JSON.readTree(s);
+        } catch (IOException e) {
+            throw bad("INVALID_JSON");
+        }
+    }
+
+    static ResponseStatusException bad(String code) {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, code);
+    }
+
+    static ResponseStatusException denied() {
+        return new ResponseStatusException(HttpStatus.FORBIDDEN, "SKILL_PERMISSION_DENIED");
+    }
+
+    static ResponseStatusException unavailable(String reason) {
+        return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, reason);
+    }
+}

@@ -1,0 +1,11 @@
+demo_policy:
+  provider: LOCAL
+  documents:
+    - title: 教学制度·集中度
+      source: DEMO-POLICY-1§2
+      tags: [ 限额, 集中度 ]
+      text: '集中度按单一头寸市值除以组合总市值计算。以未舍入权重对比估值快照上的限额，严格大于时标记越限。'
+    - title: 教学制度·复核
+      source: DEMO-POLICY-1§3
+      tags: [ 复核 ]
+      text: '发起人不可审批本人报告。独立复核人核对估值来源并记录理由。'

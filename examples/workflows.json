@@ -1,0 +1,228 @@
+[
+  {
+    "name": "single",
+    "plan": {
+      "strategy": "ONE_AGENT",
+      "rounds": 1,
+      "nodes": [
+        {
+          "id": "risk",
+          "agent": "assistant",
+          "task": "核对集中度限制和评估条件。",
+          "dependsOn": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "sequence",
+    "plan": {
+      "strategy": "SEQUENTIAL",
+      "rounds": 1,
+      "nodes": [
+        {
+          "id": "read",
+          "agent": "assistant",
+          "task": "读取已提供的估值口径，标明证据来源。",
+          "dependsOn": []
+        },
+        {
+          "id": "verify",
+          "agent": "assistant",
+          "task": "检查上一步的口径，列出可能的误差。",
+          "dependsOn": []
+        },
+        {
+          "id": "summary",
+          "agent": "assistant",
+          "task": "基于前两步输出总结研究结论。",
+          "dependsOn": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "parallel",
+    "plan": {
+      "strategy": "PARALLEL",
+      "rounds": 1,
+      "nodes": [
+        {
+          "id": "risk",
+          "agent": "assistant",
+          "task": "核对集中度限制和评估条件。",
+          "dependsOn": []
+        },
+        {
+          "id": "policy",
+          "agent": "assistant",
+          "task": "列出需要核对的内部政策和日期。",
+          "dependsOn": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "loop",
+    "plan": {
+      "strategy": "LOOP",
+      "rounds": 3,
+      "nodes": [
+        {
+          "id": "read",
+          "agent": "assistant",
+          "task": "读取已提供的估值口径，标明证据来源。",
+          "dependsOn": []
+        },
+        {
+          "id": "revise",
+          "agent": "assistant",
+          "task": "修正当前回答，在证据充足时调用控制工具结束循环。",
+          "dependsOn": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "hub",
+    "plan": {
+      "strategy": "MSG_HUB",
+      "rounds": 2,
+      "nodes": [
+        {
+          "id": "risk",
+          "agent": "assistant",
+          "task": "核对集中度限制和评估条件。",
+          "dependsOn": []
+        },
+        {
+          "id": "policy",
+          "agent": "assistant",
+          "task": "列出需要核对的内部政策和日期。",
+          "dependsOn": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "debate",
+    "plan": {
+      "strategy": "DEBATE",
+      "rounds": 2,
+      "nodes": [
+        {
+          "id": "affirm",
+          "agent": "assistant",
+          "task": "陈述支持结论的证据。",
+          "dependsOn": []
+        },
+        {
+          "id": "challenge",
+          "agent": "assistant",
+          "task": "提出相反观点并指出证据局限。",
+          "dependsOn": []
+        },
+        {
+          "id": "judge",
+          "agent": "assistant",
+          "task": "阅读正反方各轮记录并给出裁决。",
+          "dependsOn": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "graph",
+    "plan": {
+      "strategy": "GRAPH",
+      "rounds": 1,
+      "nodes": [
+        {
+          "id": "read",
+          "agent": "assistant",
+          "task": "读取已提供的估值口径，标明证据来源。",
+          "dependsOn": []
+        },
+        {
+          "id": "quality",
+          "agent": "assistant",
+          "task": "校验数据完整性。",
+          "dependsOn": [
+            "read"
+          ]
+        },
+        {
+          "id": "limit",
+          "agent": "assistant",
+          "task": "复核限额版本。",
+          "dependsOn": [
+            "read"
+          ]
+        },
+        {
+          "id": "report",
+          "agent": "assistant",
+          "task": "整合完整性与限额结果。",
+          "dependsOn": [
+            "quality",
+            "limit"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "route",
+    "plan": {
+      "strategy": "ROUTING",
+      "rounds": 1,
+      "nodes": [
+        {
+          "id": "router",
+          "agent": "assistant",
+          "task": "选择本轮问题最适合的分析节点。",
+          "dependsOn": []
+        },
+        {
+          "id": "risk",
+          "agent": "assistant",
+          "task": "核对集中度限制和评估条件。",
+          "dependsOn": []
+        },
+        {
+          "id": "policy",
+          "agent": "assistant",
+          "task": "列出需要核对的内部政策和日期。",
+          "dependsOn": []
+        }
+      ]
+    }
+  },
+  {
+    "name": "supervisor",
+    "plan": {
+      "strategy": "SUPERVISOR",
+      "rounds": 3,
+      "nodes": [
+        {
+          "id": "lead",
+          "agent": "assistant",
+          "task": "根据已有的证据决定委派下一项工作或收束。",
+          "dependsOn": []
+        },
+        {
+          "id": "risk",
+          "agent": "assistant",
+          "task": "核对集中度限制和评估条件。",
+          "dependsOn": []
+        },
+        {
+          "id": "policy",
+          "agent": "assistant",
+          "task": "列出需要核对的内部政策和日期。",
+          "dependsOn": []
+        }
+      ]
+    }
+  }
+]

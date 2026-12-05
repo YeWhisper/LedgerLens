@@ -1,0 +1,20 @@
+ledger:
+  starter.enabled: true
+  issuer: ${JWT_ISSUER}
+  audience: ${JWT_AUDIENCE:ledgerlens}
+  jwks: ${JWT_JWKS_URI:}
+  demo-public-key: ${DEMO_PUBLIC_KEY:}
+  model-origin: ${MODEL_ORIGIN:}
+  model-path: /v1/chat/completions
+  model-name: ${MODEL_NAME:}
+  model-key: ${MODEL_API_KEY:}
+spring:
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+  flyway.enabled: false
+  jackson.parser.strict-duplicate-detection: true
+  jackson.deserialization.fail-on-trailing-tokens: true
+  task.scheduling.pool.size: 5
+server.port: ${PORT:8080}

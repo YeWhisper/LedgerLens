@@ -1,0 +1,11 @@
+# 对端须与本服务处于同一 JWT 信任域，均需校验 issuer、audience、租户和人员。
+ledger:
+  a2a:
+    public-url: ${A2A_PUBLIC_URL}
+    peers:
+      research:
+        origins: ["${A2A_PEER_ORIGIN}"]
+        path: /v2/a2a
+        tenants: ["${RESEARCH_TENANT:demo-bank}"]
+        service: ${A2A_PEER_SERVICE:ledger-research}
+    # 使用 Nacos 2.x 时在部署配置中增加 nacos 节，字段见《跨服务与隔离执行》。

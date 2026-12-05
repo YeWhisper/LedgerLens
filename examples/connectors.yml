@@ -1,0 +1,9 @@
+# 通过 SPRING_CONFIG_ADDITIONAL_LOCATION=file:./examples/connectors.yml 加载。
+ledger:
+  intelligence:
+    connections:
+      research:
+        origin: ${RESEARCH_SERVICE_ORIGIN:https://localhost:9443}
+        tenants: ["${RESEARCH_TENANT:demo-bank}"]
+        paths: [/scripts/run, /mcp, /kb, /api/limits, /authorize]
+        token: ${RESEARCH_SERVICE_TOKEN}

@@ -1,0 +1,101 @@
+package cn.ledgerlens.intelligence;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static cn.ledgerlens.intelligence.IntelligenceService.*;
+import cn.ledgerlens.ops.AssetRegistry;
+import io.agentscope.core.model.Model;
+import io.agentscope.core.tool.*;
+import io.agentscope.core.message.ToolResultBlock;
+import java.sql.DriverManager;
+import java.util.*;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.*;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.*;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.transaction.support.TransactionTemplate;
+import reactor.core.publisher.Mono;
+
+class IntelligenceIT {
+    static final String SCHEMA="intel_it_"+UUID.randomUUID().toString().replace("-","");
+    static final Caller ANALYST=new Caller("bank","analyst",Set.of("research"),"tests");
+    static MemoryStore memory;static IntelligenceService service;
+    static AssetRegistry registry;
+    @BeforeAll static void init(){
+        String url=env("URL");
+        var ds=new DriverManagerDataSource(url+(url.contains("?")?"&":"?")+"currentSchema="+SCHEMA,env("USER"),env("PASSWORD"));
+        Flyway.configure().dataSource(ds).schemas(SCHEMA).load().migrate();
+        var db=new JdbcTemplate(ds);var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
+        var settings=new MockEnvironment();settings.setActiveProfiles("demo");
+        var models=new IntelligenceModels(mock(Model.class),settings);
+        var http=new TrustedConnections(settings);
+        memory=new MemoryStore(db,tx,models,http,settings,new StaticListableBeanFactory().getBeanProvider(StringRedisTemplate.class));
+        registry=mock(AssetRegistry.class);
+        service=new IntelligenceService(registry,memory,new SkillCatalog(registry,new KnowledgeSearch(http,mock(cn.ledgerlens.observability.BizLogger.class)),new EnterpriseTools(http),List.of(new EntitySummary()),mock(HITLStore.class)),models,
+                List.of(),new cn.ledgerlens.state.JdbcStateStoreFactory(db,Data.JSON),mock(cn.ledgerlens.observability.BizLogger.class));
+    }
+    static String env(String name){return Objects.requireNonNull(System.getenv("IT_DB_"+name),"IT_DB_"+name);}
+    @AfterAll static void cleanup() throws Exception{
+        try(var c=DriverManager.getConnection(env("URL"),env("USER"),env("PASSWORD"));var s=c.createStatement()){
+            s.execute("DROP SCHEMA IF EXISTS "+SCHEMA+" CASCADE");
+        }
+    }
+
+    @Test void routeThenRecallAndUseOnlyOwnersMemory(){
+        var session=UUID.randomUUID();var turn=UUID.randomUUID();
+        var events=new ArrayList<Signal>();
+        var r=service.converse(ANALYST,session,turn,"assistant","我是稳健型，茅台的股票代码",null,List.of(),events::add);
+        assertThat(r.entities()).containsEntry("stock","600519");assertThat(r.route()).isEqualTo("RULE_TREE");
+        assertThat(r.skills()).containsExactly("entity_summary");assertThat(r.evidence()).extracting(Evidence::source).contains("java:entity_summary");
+        assertThat(events).extracting(Signal::type).contains("TOOL_CALL_START","TOOL_CALL_END","TOOL_CALL_RESULT");
+        assertThat(service.converse(ANALYST,session,turn,"assistant","我是稳健型，茅台的股票代码",null)).isEqualTo(r);
+        assertThatThrownBy(()->service.converse(ANALYST,session,turn,"assistant","不同查询",null)).hasMessageContaining("TURN_ID_CONFLICT");
+        for(int i=0;i<10;i++)memory.enrichNext();
+        assertThat(memory.load(ANALYST,UUID.randomUUID(),"股票代码").profile()).containsEntry("risk","稳健型");
+        assertThat(memory.load(ANALYST,UUID.randomUUID(),"股票代码").recall()).isNotEmpty();
+        var foreign=new Caller("other-bank","analyst",Set.of("research"),"tests");
+        assertThat(memory.load(foreign,session,"股票代码").profile()).isEmpty();
+        var next=service.converse(ANALYST,session,UUID.randomUUID(),"assistant","它的集中渡规则",null);
+        assertThat(next.rewritten()).contains("茅台","集中度");
+        assertThat(next.evidence()).extracting(Evidence::source).contains("DEMO-POLICY-1§2");
+    }
+
+    @Test void yamlAndMarkdownAndVersionedIntentMapping() {
+        var session=UUID.randomUUID();
+        var tree=Data.parse("{\"nodes\":[{\"id\":\"check\",\"terms\":[\"准备材料\"],\"skills\":[\"review_guide\",\"report_checklist\"]}]}");
+        var out=service.converse(ANALYST,session,UUID.randomUUID(),"assistant","准备材料",tree);
+        assertThat(out.skills()).containsExactlyInAnyOrder("review_guide","report_checklist");
+        assertThat(out.evidence()).extracting(Evidence::text).anyMatch(s->s.contains("估值日")).anyMatch(s->s.contains("复核指南"));
+        when(registry.active("bank","AGENT","restricted","analyst")).thenReturn(Optional.of(Data.parse(
+                "{\"permission\":\"REJECT\",\"skills\":[\"report_checklist\"]}")));
+        var denied=new Caller("bank","analyst",Set.of(),"test");
+        assertThatThrownBy(()->service.converse(denied,session,UUID.randomUUID(),"restricted","披露清单",null)).hasMessageContaining("SKILL_PERMISSION_DENIED");
+    }
+
+    @Test void routingChoiceWidgetSnapshotAndRecordedEvidenceReplay(){
+        var session=UUID.randomUUID();
+        AgentTool decision=tool("flow_decision",Map.of("text",Map.of("type","string"),"done",Map.of("type","boolean"),
+                "next",Map.of("type","string","enum",List.of("agent_b"))));
+        UUID turn=UUID.randomUUID();
+        var choice=service.converse(ANALYST,session,turn,"assistant","请选择下一个 Agent",null,List.of(decision),sig->{});
+        var json=choice.evidence().stream().filter(e->e.skill().equals("flow_decision")).findFirst().orElseThrow();
+        assertThat(Data.parse(json.text()).path("next").asText()).isEqualTo("agent_b");
+        assertThat(service.converse(ANALYST,session,turn,"assistant","请选择下一个 Agent",null,List.of(decision),s->{}).evidence()).contains(json);
+        var widget=tool("widget_chart",Map.of("rows",Map.of("type","array")));
+        var limits=tool("snapshot_limits",Map.of());
+        var chart=service.converse(ANALYST,session,UUID.randomUUID(),"assistant","展示集中度图表",null,List.of(widget,limits),s->{});
+        assertThat(chart.evidence()).extracting(Evidence::skill).contains("widget_chart","snapshot_limits");
+    }
+    static AgentTool tool(String name,Map<String,Object> properties){
+        return new AgentTool(){
+            public String getName(){return name;}
+            public String getDescription(){return "测试会话的 "+name;}
+            public Map<String,Object> getParameters(){return Map.of("type","object","properties",properties);}
+            public boolean isReturnDirect(){return true;}
+            public Mono<ToolResultBlock> callAsync(ToolCallParam p){return Mono.just(ToolResultBlock.text(Data.json(p.getInput())));}
+        };
+    }
+}

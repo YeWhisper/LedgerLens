@@ -1,0 +1,68 @@
+package cn.ledgerlens.documents;
+
+import cn.ledgerlens.security.Identity;
+import cn.ledgerlens.shared.Problem;
+import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.annotation.PreDestroy;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.*;
+
+@RestController
+@RequestMapping("/v2")
+class DocumentApi {
+    private final Documents docs;
+    private final ExecutorService extraction =
+        new ThreadPoolExecutor(2, 4, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16));
+
+    DocumentApi(Documents docs) {
+        this.docs = docs;
+    }
+
+    @PreDestroy
+    void close() {
+        extraction.shutdown();
+    }
+
+    @PostMapping(value = "/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    Documents.Receipt upload(JwtAuthenticationToken auth, @RequestParam("file") MultipartFile file) throws Exception {
+        var who = Identity.from(auth);
+        return docs.upload(who.tenant(), who.user(), file);
+    }
+
+    @PostMapping(value = "/documents/batch", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    List<Documents.Receipt> uploadBatch(JwtAuthenticationToken auth, @RequestParam("file") List<MultipartFile> files)
+        throws Exception {
+        if (files.isEmpty() || files.size() > 4)
+            throw Problem.bad("DOCUMENT_BATCH_SIZE");
+        var who = Identity.from(auth);
+        var tasks = new ArrayList<Callable<Documents.Prepared>>();
+        for (var f : files)
+            tasks.add(() -> docs.prepare(f));
+        try {
+            var result = new ArrayList<Documents.Prepared>();
+            for (var task : extraction.invokeAll(tasks))
+                result.add(task.get());
+            return docs.saveBatch(who.tenant(), who.user(), result);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof Exception cause)
+                throw cause;
+            throw e;
+        } catch (RejectedExecutionException e) {
+            throw new Problem(HttpStatus.TOO_MANY_REQUESTS, "EXTRACTION_BUSY");
+        }
+    }
+
+    @GetMapping("/documents/{id}")
+    JsonNode chunks(JwtAuthenticationToken auth, @PathVariable UUID id) {
+        var who = Identity.from(auth);
+        return docs.read(who.tenant(), who.user(), id);
+    }
+}

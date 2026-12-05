@@ -1,0 +1,52 @@
+spring:
+  application:
+    name: ledgerlens
+  servlet.multipart:
+    max-file-size: 12MB
+    max-request-size: 13MB
+  flyway.enabled: false
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 12
+      connection-timeout: 3000
+  jackson:
+    parser.strict-duplicate-detection: true
+    deserialization:
+      fail-on-unknown-properties: true
+      fail-on-trailing-tokens: true
+  lifecycle:
+    timeout-per-shutdown-phase: 60s
+  task:
+    scheduling:
+      pool.size: 5
+      shutdown:
+        await-termination: true
+        await-termination-period: 55s
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+management:
+  tracing:
+    sampling.probability: ${TRACE_SAMPLING:0.1}
+    propagation.type: w3c
+  endpoints.web.exposure.include: health,metrics,prometheus
+  health.redis.enabled: false
+  endpoint.health:
+    probes.enabled: true
+    group.readiness.include: readinessState,db
+    show-details: never
+logging.level.io.agentscope: OFF
+ledger:
+  issuer: ${JWT_ISSUER}
+  audience: ${JWT_AUDIENCE:ledgerlens}
+  jwks: ${JWT_JWKS_URI:}
+  model-origin: ${MODEL_ORIGIN:}
+  model-path: ${MODEL_PATH:/v1/chat/completions}
+  model-name: ${MODEL_NAME:}
+  model-key: ${MODEL_API_KEY:}

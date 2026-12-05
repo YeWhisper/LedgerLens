@@ -1,0 +1,14 @@
+ner: true
+rewrite: true
+classify: true
+mapSkills: true
+dictionary: { 茅台: '600519', 贵州茅台: '600519' }
+synonyms: { 年涨: 年度涨幅, 集中渡: 集中度, 咋样: 表现如何 }
+nodes:
+  - id: research
+    children:
+      - { id: policy, terms: [ 限额, 制度, 集中度, 规则 ], skills: [ policy_search ], priority: 20 }
+      - { id: entity, terms: [ 代码, 实体, 股票, 茅台 ], skills: [ entity_summary ], priority: 10 }
+      - { id: disclosure, terms: [ 披露清单, 报告要求 ], skills: [ report_checklist ], priority: 20 }
+      - { id: briefing, terms: [ 复核说明, 复核指南 ], skills: [ review_guide ], priority: 20 }
+      - { id: transfer_demo, terms: [ 模拟转账 ], skills: [ sensitive_transfer ], priority: 50 }

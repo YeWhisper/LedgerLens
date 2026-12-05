@@ -1,0 +1,26 @@
+entity_summary: { kind: JAVA, handler: entity_summary, description: 提取当前问题的金融实体, scope: research }
+policy_search: { kind: KNOWLEDGE, target: demo_policy, description: 检索集中度限额与复核制度，返回出处, scope: research }
+report_checklist:
+  kind: YAML
+  description: 提供标准报告披露清单
+  document: '报告应记录估值日、币种、原始估值来源、限额版本、占比口径和复核人。'
+  scope: research
+review_guide:
+  kind: MARKDOWN
+  description: 阅读复核指南并说明双人复核要求
+  resource: review-guide
+  scope: research
+sensitive_transfer:
+  kind: JAVA
+  handler: sensitive_transfer
+  description: 生成模拟转账复核回单，需要独立复核人审批
+  scope: transfer
+  requiresApproval: true
+  inputSchema:
+    type: object
+    additionalProperties: false
+    required: [ amount, currency, counterparty ]
+    properties:
+      amount: { type: number, exclusiveMinimum: 0 }
+      currency: { type: string, enum: [ CNY, USD ] }
+      counterparty: { type: string, minLength: 1, maxLength: 80 }

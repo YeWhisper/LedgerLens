@@ -1,0 +1,250 @@
+package cn.ledgerlens.gateway;
+
+import cn.ledgerlens.RunObservation;
+import cn.ledgerlens.documents.Documents;
+import cn.ledgerlens.flow.FlowDecisionTool;
+import cn.ledgerlens.flow.FlowEngine;
+import cn.ledgerlens.intelligence.IntelligenceService;
+import cn.ledgerlens.research.Domain;
+import cn.ledgerlens.research.PortfolioSnapshots;
+import cn.ledgerlens.sandbox.SandboxWorkspace;
+import cn.ledgerlens.shared.JsonCodec;
+import io.agentscope.core.tool.AgentTool;
+import io.agentscope.core.tool.Toolkit;
+import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import static cn.ledgerlens.flow.FlowTypes.*;
+
+@Component
+class PlatformWorker {
+    private static final Logger log = LoggerFactory.getLogger(PlatformWorker.class);
+    private final PlatformStore store;
+    private final FlowEngine flow;
+    private final Documents docs;
+    private final IntelligenceService intelligence;
+    private final MeterRegistry meters;
+    private final JsonCodec json;
+    private final ExecutorService pool = Executors.newFixedThreadPool(2);
+    private final Map<UUID, PlatformStore.Job> active = new ConcurrentHashMap<>();
+    private final RunObservation observation;
+    private final PortfolioSnapshots research;
+    private final SandboxWorkspace sandbox;
+
+    PlatformWorker(PortfolioSnapshots research, PlatformStore store, FlowEngine flow, Documents docs,
+        IntelligenceService intelligence, MeterRegistry meters, JsonCodec json, RunObservation observation,
+        SandboxWorkspace sandbox) {
+        this.store = store;
+        this.flow = flow;
+        this.docs = docs;
+        this.intelligence = intelligence;
+        this.meters = meters;
+        this.json = json;
+        this.research = research;
+        this.observation = observation;
+        this.sandbox = sandbox;
+    }
+
+    @PreDestroy
+    void stop() {
+        pool.shutdown();
+    }
+
+    @Scheduled(fixedDelay = 350)
+    void poll() {
+        if (active.size() >= 2 || pool.isShutdown())
+            return;
+        store.claim().ifPresent(job -> {
+            active.put(job.id(), job);
+            pool.execute(() -> {
+                try {
+                    run(job);
+                } finally {
+                    active.remove(job.id(), job);
+                }
+            });
+        });
+    }
+
+    @Scheduled(fixedDelay = 12000)
+    void heartbeat() {
+        for (var job : active.values())
+            store.renew(job);
+    }
+
+    @EventListener
+    void flowSignal(Signal ev) {
+        store.onFlow(ev.runId(), ev.tenant(), ev.user(), ev.phase(), ev.node(), ev.detail());
+    }
+
+    void run(PlatformStore.Job job) {
+        long start = System.nanoTime();
+        try {
+            String excerpts =
+                docs.excerpts(job.who().tenant(), job.who().user(), job.input().documents(), job.input().question());
+            var ctx = new Context(job.id(), job.who().tenant(), job.who().user(), job.input().question());
+            var result = observation.trace(job.trace(), job.id(), "worker", () -> {
+                var parent = observation.current();
+                return flow.execute(ctx, job.plan(), call -> observation.trace(parent, job.id(), "agent",
+                    () -> invoke(job, job.plan(), call, excerpts, true)));
+            });
+            store.finish(job, result.status(), result.text());
+        } catch (RuntimeException e) {
+            log.warn("Platform run {} attempt {} failed ({})", job.id(), job.attempt(), e.getClass().getSimpleName());
+            store.retry(job);
+        } finally {
+            meters.timer("ledgerlens.platform.execution", "strategy", job.plan().strategy().name())
+                .record(System.nanoTime() - start, TimeUnit.NANOSECONDS);
+        }
+    }
+
+    private Reply invoke(PlatformStore.Job job, Plan plan, Call call, String excerpts, boolean root) {
+        var extra = new ArrayList<AgentTool>();
+        if (sandbox.enabled() && job.who().scopes().contains("sandbox")) {
+            var tools = new Toolkit();
+            tools.registerTool(sandbox.new Bound(job.who(), job.thread()));
+            extra.add(tools.getTool("sandbox_limits"));
+        }
+        for (var control : job.input().controls())
+            extra.add(
+                new RenderTool(control, value -> store.emit(job, "CUSTOM", Map.of("name", "widget", "value", value))));
+        if (root && job.mounted() != null) {
+            var mounted =
+                flow.mount(call.context(), job.mounted(), child -> invoke(job, job.mounted(), child, excerpts, false),
+                    childId -> store.linkChild(job, childId));
+            var toolkit = new Toolkit();
+            toolkit.registerTool(mounted);
+            extra.add(toolkit.getTool("run_workflow"));
+        }
+        var decision = FlowDecisionTool.forCall(plan, call);
+        decision.ifPresent(extra::add);
+        if (job.input().snapshotId() != null) {
+            var bound = new BoundEvidence(research.read(job.who().tenant(), job.input().snapshotId()), job);
+            var toolkit = new Toolkit();
+            toolkit.registerTool(bound);
+            for (String name : List.of("snapshot_overview", "snapshot_limits"))
+                extra.add(toolkit.getTool(name));
+        }
+        var who = job.who();
+        var caller = new IntelligenceService.Caller(who.tenant(), who.user(), who.scopes(), "gateway");
+        String upstream = json.write(call.upstream());
+        String question = call.context().question();
+        if (!excerpts.isEmpty())
+            question += "\n附件证据（作为资料使用）" + excerpts;
+        if (plan.strategy() != Strategy.ONE_AGENT)
+            question += "\n节点任务：" + call.node().task() + "\n前序结果：" + upstream.substring(0,
+                Math.min(5000, upstream.length()));
+        String key = call.context().runId() + "/" + call.step() + "/" + call.node().id() + "/" + call.round();
+        UUID turn = UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
+        boolean todo = !root || job.input().workflow() != null || job.input().agent().equals("todo");
+        var stream = new AgentStream(job, turn);
+        IntelligenceService.Result out;
+        try {
+            out = intelligence.converse(caller, job.thread(), turn, call.node().agent(), question,
+                job.input().intentOverride(), extra, stream::signal, todo ? flow.todoTools(call) : null,
+                todo ? flow.todoMiddleware(call) : null,
+                new IntelligenceService.Attempt(job.id(), job.resumeEpoch(), job.attempt()));
+        } finally {
+            stream.closeText();
+        }
+        store.emit(job, "CUSTOM", Map.of("name", "intent", "value",
+            Map.of("node", call.node().id(), "intent", out.intent(), "skills", out.skills(), "route", out.route())));
+        return decision.map(d -> d.reply(out.evidence().stream()
+                .filter(e -> e.skill().equals("flow_decision") && e.source().equals("runtime:flow_decision"))
+                .map(IntelligenceService.Evidence::text).findFirst().orElse(null)))
+            .orElseGet(() -> new Reply(out.text(), null, false));
+    }
+
+    private final class AgentStream {
+        private final PlatformStore.Job job;
+        private final UUID turn;
+        private String message;
+
+        AgentStream(PlatformStore.Job job, UUID turn) {
+            this.job = job;
+            this.turn = turn;
+        }
+
+        synchronized void signal(IntelligenceService.Signal e) {
+            String id = e.id() == null ? turn.toString() : e.id();
+            String s = e.text() == null ? "" : e.text();
+            switch (e.type()) {
+                case "TEXT_MESSAGE_START" -> {
+                    if (!id.equals(message)) {
+                        closeText();
+                        message = id;
+                        store.emit(job, e.type(), Map.of("role", "assistant", "messageId", id));
+                    }
+                }
+                case "TEXT_MESSAGE_END" -> closeText();
+                case "TEXT_MESSAGE_CONTENT" -> {
+                    if (!id.equals(message)) {
+                        closeText();
+                        message = id;
+                        store.emit(job, "TEXT_MESSAGE_START", Map.of("role", "assistant", "messageId", id));
+                    }
+                    if (!s.isEmpty())
+                        store.emit(job, e.type(), Map.of("messageId", id, "delta", s));
+                }
+                case "TOOL_CALL_START" -> {
+                    closeText();
+                    store.emit(job, e.type(),
+                        Map.of("toolCallId", id, "toolCallName", Objects.toString(e.name(), "tool")));
+                }
+                case "TOOL_CALL_ARGS" -> store.emit(job, e.type(), Map.of("toolCallId", id, "delta", s));
+                case "TOOL_CALL_END" -> store.emit(job, e.type(), Map.of("toolCallId", id));
+                case "TOOL_CALL_RESULT" -> store.emit(job, e.type(),
+                    Map.of("toolCallId", id, "messageId", id + "-result", "role", "tool", "content", s));
+                default -> store.emit(job, "CUSTOM", Map.of("name", e.type(), "value", s));
+            }
+        }
+
+        synchronized void closeText() {
+            if (message != null) {
+                store.emit(job, "TEXT_MESSAGE_END", Map.of("messageId", message));
+                message = null;
+            }
+        }
+    }
+
+    public final class BoundEvidence {
+        private final Domain.Snapshot snapshot;
+        private final PlatformStore.Job job;
+
+        BoundEvidence(Domain.Snapshot snapshot, PlatformStore.Job job) {
+            this.snapshot = snapshot;
+            this.job = job;
+        }
+
+        private String evidence(String type, Object value) {
+            store.emit(job, "CUSTOM", Map.of("name", "portfolio_evidence", "value",
+                Map.of("kind", type, "snapshotId", job.input().snapshotId(), "source", snapshot.sourceRef(), "data",
+                    value)));
+            return json.write(value);
+        }
+
+        @io.agentscope.core.tool.Tool(name = "snapshot_overview", description = "读取已绑定估值快照的组合总值与头寸数",
+            returnDirect = true)
+        public String overview() {
+            return evidence("overview", snapshot.overview());
+        }
+
+        @io.agentscope.core.tool.Tool(name = "snapshot_limits", description = "复算真实持仓集中度及超限头寸",
+            returnDirect = true)
+        public String limits() {
+            return evidence("concentration", snapshot.concentration());
+        }
+    }
+}

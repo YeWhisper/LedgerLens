@@ -1,12 +1,17 @@
 package cn.ledgerlens.intelligence;
 
-import static org.assertj.core.api.Assertions.*;
-import static org.mockito.Mockito.*;
-import static cn.ledgerlens.intelligence.IntelligenceService.*;
-import cn.ledgerlens.ops.AssetRegistry;
+import cn.ledgerlens.intelligence.approval.HITLStore;
+import cn.ledgerlens.intelligence.connector.EnterpriseTools;
+import cn.ledgerlens.intelligence.connector.TrustedConnections;
+import cn.ledgerlens.intelligence.context.KnowledgeSearch;
+import cn.ledgerlens.intelligence.context.MemoryStore;
+import cn.ledgerlens.intelligence.skill.EntitySummary;
+import cn.ledgerlens.intelligence.skill.SkillCatalog;
+import cn.ledgerlens.ops.asset.AssetRegistry;
+
+import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.tool.*;
-import io.agentscope.core.message.ToolResultBlock;
 import java.sql.DriverManager;
 import java.util.*;
 import org.flywaydb.core.Flyway;
@@ -19,6 +24,16 @@ import org.springframework.mock.env.MockEnvironment;
 import org.springframework.transaction.support.TransactionTemplate;
 import reactor.core.publisher.Mono;
 
+import static cn.ledgerlens.intelligence.IntelligenceService.*;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * 使用隔离的数据库验证助手对话、记忆、技能授权和证据重放。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 class IntelligenceIT {
     static final String SCHEMA="intel_it_"+UUID.randomUUID().toString().replace("-","");
     static final Caller ANALYST=new Caller("bank","analyst",Set.of("research"),"tests");
@@ -41,6 +56,23 @@ class IntelligenceIT {
     @AfterAll static void cleanup() throws Exception{
         try(var c=DriverManager.getConnection(env("URL"),env("USER"),env("PASSWORD"));var s=c.createStatement()){
             s.execute("DROP SCHEMA IF EXISTS "+SCHEMA+" CASCADE");
+        }
+    }
+
+    @Test void localProductCanUseDeepSeekForResearchAndAssistant() {
+        var env = new MockEnvironment().withProperty("DEEPSEEK_API_KEY", "fixture-key");
+        env.setActiveProfiles("demo", "deepseek");
+        try (var spring = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+            spring.setEnvironment(env);
+            spring.register(cn.ledgerlens.bootstrap.ModelConfig.class, IntelligenceModels.class);
+            spring.refresh();
+            var researchModel = spring.getBean(Model.class);
+            var assistant = spring.getBean(IntelligenceModels.class);
+            assertThat(researchModel.getModelName()).isEqualTo("deepseek-flash");
+            assertThat(assistant.offline()).isFalse();
+            assertThat(assistant.choose(Data.JSON.createObjectNode(), List.of())).isSameAs(researchModel);
+            var published = Data.JSON.createObjectNode().put("modelName", "deepseek-v4-pro");
+            assertThat(assistant.choose(published, List.of()).getModelName()).isEqualTo("deepseek-v4-pro");
         }
     }
 

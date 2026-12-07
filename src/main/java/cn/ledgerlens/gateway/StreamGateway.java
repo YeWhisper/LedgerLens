@@ -1,9 +1,13 @@
 package cn.ledgerlens.gateway;
 
+import cn.ledgerlens.gateway.a2a.A2aServer;
+import cn.ledgerlens.gateway.a2a.A2aWire;
 import cn.ledgerlens.shared.Problem;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.Map;
 import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -23,9 +27,12 @@ import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
-import java.util.Map;
-
-/** AG-UI 使用 WebFlux 写 SSE，与 MVC 业务接口共用端口和鉴权过滤器。阻塞 JDBC 操作切换到有界线程池。 */
+/**
+ * AG-UI 使用 WebFlux 写 SSE，与 MVC 业务接口共用端口和鉴权过滤器。阻塞 JDBC 操作切换到有界线程池。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @Configuration
 class StreamGateway {
     private static Mono<ServerResponse> error(HttpStatusCode status, String code) {

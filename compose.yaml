@@ -25,10 +25,17 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:?required}
       JWT_JWKS_URI: ${JWT_JWKS_URI:?required}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-ledgerlens}
-      MODEL_ORIGIN: ${MODEL_ORIGIN:?required}
+      PRODUCT_OIDC_AUTHORIZATION_URI: ${PRODUCT_OIDC_AUTHORIZATION_URI:-}
+      PRODUCT_OIDC_TOKEN_URI: ${PRODUCT_OIDC_TOKEN_URI:-}
+      PRODUCT_OIDC_CLIENT_ID: ${PRODUCT_OIDC_CLIENT_ID:-}
+      PRODUCT_OIDC_SCOPES: ${PRODUCT_OIDC_SCOPES:-openid research}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      MODEL_MAX_CONCURRENT_CALLS: ${MODEL_MAX_CONCURRENT_CALLS:-8}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-}
+      MODEL_ORIGIN: ${MODEL_ORIGIN:-}
       MODEL_PATH: ${MODEL_PATH:-/v1/chat/completions}
-      MODEL_NAME: ${MODEL_NAME:?required}
-      MODEL_API_KEY: ${MODEL_API_KEY:?required}
+      MODEL_NAME: ${MODEL_NAME:-}
+      MODEL_API_KEY: ${MODEL_API_KEY:-}
     volumes:
       - ledger_logs:/app/logs
     read_only: true

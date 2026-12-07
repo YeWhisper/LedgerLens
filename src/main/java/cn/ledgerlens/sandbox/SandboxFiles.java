@@ -14,6 +14,12 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
+/**
+ * 在数据库中暂存会话文件，并在读写时校验归属和容量限制。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @Service
 public class SandboxFiles {
     private final JdbcTemplate db;

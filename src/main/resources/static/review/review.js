@@ -11,6 +11,10 @@ let user, config, inbox = false, selected = null, next = null, rows = [];
 let listVersion = 0, detailVersion = 0, timer;
 const incoming = new URL(location.href);
 if (incoming.hash || incoming.search) history.replaceState(null, "", location.pathname);
+// 浏览器复用工作台标签页时，启动器的新登录票据只改变片段地址，需要重新交换身份。
+window.addEventListener("hashchange", () => {
+  if (new URLSearchParams(location.hash.slice(1)).has("ticket")) location.reload();
+});
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -56,7 +60,7 @@ function renderList() {
     item.setAttribute("aria-current", String(row.id === selected));
     line.append(el("strong", row.portfolio), badge(row.status));
     item.append(line, el("small", row.asOf + "  ·  " + row.owner));
-    item.onclick = () => show(row.id);
+    item.onclick = () => { if (selected !== row.id) show(row.id); };
     list.append(item);
   }
   if (!rows.length) list.append(empty(inbox ? "待办已清空" : "暂无复核记录", inbox ? "新提交的草稿会出现在这里。" : "提交第一份组合估值后，可在此查看进度。"));
@@ -92,14 +96,31 @@ async function loadList({append = false, focus = null} = {}) {
 
 function renderDetail(data) {
   const report = get("report");
+  const existingReason = report.dataset.runId === data.id ? get("review-reason")?.value : "";
+  report.dataset.runId = data.id;
   const opened = new Set(Array.from(report.querySelectorAll("details[open] summary"), item => item.textContent));
   const head = el("div", null, "report-head"), title = el("div");
   title.append(el("h2", data.portfolio), el("p", "估值日 " + data.asOf + "  ·  " + data.currency + "  ·  " + data.owner));
   head.append(title, badge(data.status));
-  const metrics = el("div", null, "metrics"), breaches = data.holdings.filter(row => row.exceedsLimit).length;
+  const metrics = el("div", null, "metrics");
+  const breaches = data.holdings.filter(row => row.exceedsLimit).length;
   metrics.append(metric("组合市值 / " + data.currency, money(data.total)), metric("单一持仓限额", data.limitPct + "%"),
     metric("超限持仓", data.checked ? breaches + " 笔" : "—", data.checked && breaches > 0));
-  const section = el("section", null, "section"), wrapper = el("div", null, "scroll"), table = el("table");
+  report.replaceChildren(
+    head, metrics, holdingsTable(data),
+    disclosure("估值与制度依据", evidenceList(data), opened.has("估值与制度依据")),
+    disclosure("执行与复核记录", eventList(data.events), opened.has("执行与复核记录"))
+  );
+  if (data.message || data.status === "FAILED") report.append(el("p", data.message || "本次检查未能完成，可在执行记录中查看重试情况。", "review-note"));
+  if (data.status === "DRAFT" && data.owner !== user.user && user.scopes.includes("review")) {
+    report.append(approvalForm(data.id, existingReason));
+  }
+}
+
+function holdingsTable(data) {
+  const section = el("section", null, "section");
+  const wrapper = el("div", null, "scroll");
+  const table = el("table");
   const labels = table.createTHead().insertRow();
   for (const label of ["证券代码", "市值 / " + data.currency, "权重", "检查结果"]) {
     const th = el("th", label);
@@ -112,53 +133,67 @@ function renderDetail(data) {
     row.insertCell().textContent = value.instrument;
     row.insertCell().textContent = money(value.marketValue);
     row.insertCell().textContent = value.weightPct == null ? "—" : money(value.weightPct) + "%";
-    row.insertCell().append(el("span", value.exceedsLimit == null ? "待检查" : value.exceedsLimit ? "超限" : "限额内",
-      "badge " + (value.exceedsLimit == null ? "" : value.exceedsLimit ? "breach" : "ok")));
+    const verdict = row.insertCell();
+    if (value.exceedsLimit == null) verdict.append(el("span", "待检查", "badge"));
+    else if (value.exceedsLimit) verdict.append(el("span", "超限", "badge breach"));
+    else verdict.append(el("span", "限额内", "badge ok"));
   }
   wrapper.append(table);
   section.append(el("h3", "持仓明细"), wrapper);
+  return section;
+}
+
+function evidenceList(data) {
   const source = el("dl", null, "meta");
   for (const [label, value] of [["估值来源", data.sourceRef], ["制度条款", data.policyRef], ["导入人", data.importedBy],
     ["快照编号", data.snapshotId], ["检查要求", data.question]]) source.append(el("dt", label), el("dd", value));
+  return source;
+}
+
+function eventList(events) {
   const trail = el("ol", null, "trail");
-  for (const event of data.events) {
+  for (const event of events) {
     const item = el("li");
     item.append(el("strong", eventNames[event.kind] || event.kind), el("small", dateTime(event.at) + "  ·  " + event.actor));
     if (event.detail) item.append(el("code", toolNames[event.detail] ? toolNames[event.detail] + " · " + event.detail : event.detail));
     trail.append(item);
   }
-  report.replaceChildren(head, metrics, section, disclosure("估值与制度依据", source, opened.has("估值与制度依据")),
-    disclosure("执行与复核记录", trail, opened.has("执行与复核记录")));
-  if (data.message || data.status === "FAILED") report.append(el("p", data.message || "本次检查未能完成，可在执行记录中查看重试情况。", "review-note"));
-  if (data.status === "DRAFT" && data.owner !== user.user && user.scopes.includes("review")) {
-    const form = el("form", null, "section"), label = el("label", "复核意见", "review-label"), reason = el("textarea");
-    reason.id = "review-reason";
-    label.htmlFor = reason.id;
-    reason.required = true;
-    reason.maxLength = 300;
-    reason.rows = 2;
-    const actions = el("div", null, "review-actions"), approve = el("button", "通过复核", "primary"), reject = el("button", "退回报告", "reject");
-    approve.value = "APPROVE";
-    reject.value = "REJECT";
-    actions.append(approve, reject);
-    form.append(label, reason, actions);
-    form.onsubmit = async event => {
-      event.preventDefault();
-      if (!reason.value.trim()) { reason.focus(); return; }
-      const decision = event.submitter?.value;
-      if (!decision || approve.disabled) return;
-      approve.disabled = reject.disabled = true;
-      try {
-        await api("/v1/runs/" + data.id + "/review", {method: "POST", body: JSON.stringify({decision, reason: reason.value.trim()})});
-        inbox = false;
-        await loadList({focus: data.id});
-      } catch (failure) {
-        notice(failure.message);
-        approve.disabled = reject.disabled = false;
-      }
-    };
-    report.append(form);
-  }
+  return trail;
+}
+
+function approvalForm(runId, existingReason) {
+  const form = el("form", null, "section");
+  const label = el("label", "复核意见", "review-label");
+  const reason = el("textarea");
+  reason.id = "review-reason";
+  label.htmlFor = reason.id;
+  reason.required = true;
+  reason.maxLength = 300;
+  reason.rows = 2;
+  reason.value = existingReason || "";
+  const actions = el("div", null, "review-actions");
+  const approve = el("button", "通过复核", "primary");
+  const reject = el("button", "退回报告", "reject");
+  approve.value = "APPROVE";
+  reject.value = "REJECT";
+  actions.append(approve, reject);
+  form.append(label, reason, actions);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!reason.value.trim()) { reason.focus(); return; }
+    const decision = event.submitter?.value;
+    if (!decision || approve.disabled) return;
+    approve.disabled = reject.disabled = true;
+    try {
+      await api("/v1/runs/" + runId + "/review", {method: "POST", body: JSON.stringify({decision, reason: reason.value.trim()})});
+      inbox = false;
+      await loadList({focus: runId});
+    } catch (failure) {
+      notice(failure.message);
+      approve.disabled = reject.disabled = false;
+    }
+  };
+  return form;
 }
 
 async function show(id) {
@@ -223,6 +258,10 @@ async function start() {
   get("create").hidden = !create;
   get("filters").hidden = !review;
   get("subtitle").textContent = review ? "核对报告依据，记录本次复核意见。" : "查看组合估值、集中度检查结果及复核进度。";
+  if (config.defaultModel) {
+    const name = config.defaultModel === "offline-rules-v1" ? "本地规则模型" : config.defaultModel;
+    get("subtitle").append("  ·  当前复核模型 " + name);
+  }
   inbox = review;
   if (create) bindImport(user, async id => { inbox = false; await loadList({focus: id}); });
   await loadList();

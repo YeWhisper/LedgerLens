@@ -8,6 +8,12 @@ import com.nimbusds.jwt.*;
 import java.time.Instant;
 import java.util.Date;
 
+/**
+ * 为 HTTP 集成用例提供登录身份、请求构造和响应解析。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 public final class HttpFixture {
     private HttpFixture() {}
 

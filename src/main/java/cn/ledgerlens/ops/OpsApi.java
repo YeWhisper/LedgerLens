@@ -1,17 +1,24 @@
 package cn.ledgerlens.ops;
 
+import cn.ledgerlens.ops.asset.AssetService;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.bind.annotation.*;
 
-import java.nio.charset.StandardCharsets;
-import java.util.HexFormat;
-import java.util.List;
-import java.util.Map;
-
+/**
+ * 提供资产编辑、版本查询、试跑、发布以及稳定技能目录的 HTTP 接口。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @RestController
 @RequestMapping("/v1/ops")
 class OpsApi {
@@ -79,6 +86,9 @@ class OpsApi {
             .body(new String(bytes, StandardCharsets.UTF_8));
     }
 
+    /**
+     * 指定试跑版本、可选基线和样例输入，供比较配置变更前后的输出。
+     */
     record Compare(int version, Integer baseline, JsonNode input) {
     }
 }

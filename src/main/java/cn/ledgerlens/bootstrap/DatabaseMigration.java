@@ -5,7 +5,12 @@ import org.flywaydb.core.Flyway;
 import java.sql.DriverManager;
 import java.util.regex.Pattern;
 
-/** 单独的部署入口使用表所有者凭据。在线服务只持有运行角色，审计与快照仅可追加。 */
+/**
+ * 单独的部署入口使用表所有者凭据。在线服务只持有运行角色，审计与快照仅可追加。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 public final class DatabaseMigration {
     private DatabaseMigration() {
     }

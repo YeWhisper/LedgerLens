@@ -13,6 +13,12 @@ import org.springframework.jdbc.datasource.*;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
+/**
+ * 覆盖流程中断、暂停、租约接管和子流程重放时的数据库状态。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 class FlowRecoveryIT {
     static final String SCHEMA="flow_it_"+UUID.randomUUID().toString().replace("-","");
     static JdbcTemplate admin;

@@ -11,6 +11,9 @@ import java.util.Map;
 
 /**
  * 业务日志的统一入口。控制台保留便于阅读的文本，Provider 负责结构化输出。 指标标签来自固定分层、受控动作和结果，避免把用户问题或 session 直接变成高基数标签。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
  */
 @Component
 public class BizLogger {

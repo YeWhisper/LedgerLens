@@ -12,6 +12,12 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
+/**
+ * 为已授权会话提供沙箱准备、文件传输和持仓限额计算接口。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @RestController
 @RequestMapping("/v2/threads/{thread}/sandbox")
 class SandboxApi {
@@ -51,6 +57,9 @@ class SandboxApi {
         return sandbox.execute(Identity.from(auth), thread, "limits", name, null);
     }
 
+    /**
+     * 接收浏览器以 Base64 编码提交的文件内容。
+     */
     record Upload(String base64) {
     }
 }

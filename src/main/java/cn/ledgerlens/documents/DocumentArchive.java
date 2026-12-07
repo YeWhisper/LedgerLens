@@ -30,6 +30,12 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 
+/**
+ * 将待归档原件从数据库传到对象存储，下载时复验原件摘要。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @RestController
 class DocumentArchive {
     private static final Logger LOG = LoggerFactory.getLogger(DocumentArchive.class);
@@ -125,6 +131,9 @@ class DocumentArchive {
             oss.shutdown();
     }
 
+    /**
+     * 后台本次领取的原件副本，携带上传重试次数。
+     */
     private record Copy(UUID id, byte[] bytes, int attempt) {
     }
 }

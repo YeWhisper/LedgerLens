@@ -1,9 +1,12 @@
 package cn.ledgerlens.intelligence;
 
+import cn.ledgerlens.runtime.DeepSeekModels;
+import cn.ledgerlens.runtime.ModelCallLimiter;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.agentscope.core.message.*;
 import io.agentscope.core.model.*;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
@@ -11,18 +14,35 @@ import reactor.core.publisher.Flux;
 import java.time.Duration;
 import java.util.*;
 
+/**
+ * 按智能体配置选择会话模型，并提供意图分类等辅助调用。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @Component
-class IntelligenceModels {
+public class IntelligenceModels {
     private final Model standard;
     private final Environment env;
+    private final ModelCallLimiter modelCalls;
 
     IntelligenceModels(Model standard, Environment env) {
+        this(standard, env, new ModelCallLimiter(ModelCallLimiter.DEFAULT_LIMIT));
+    }
+
+    @Autowired
+    IntelligenceModels(Model standard, Environment env, ModelCallLimiter modelCalls) {
         this.standard = standard;
         this.env = env;
+        this.modelCalls = modelCalls;
+    }
+
+    ModelCallLimiter callLimiter() {
+        return modelCalls;
     }
 
     boolean offline() {
-        return env.matchesProfiles("demo");
+        return env.matchesProfiles("demo & !deepseek");
     }
 
     Model choose(JsonNode config, List<String> selected) {
@@ -35,6 +55,8 @@ class IntelligenceModels {
                 .temperature(Math.max(0, Math.min(2, config.path("temperature").asDouble(0.2))))
                 .executionConfig(ExecutionConfig.builder().timeout(Duration.ofSeconds(20)).maxAttempts(1).build())
                 .build();
+        if (DeepSeekModels.enabled(env))
+            return DeepSeekModels.create(env, config.path("modelName").asText(null), generation, true);
         return OpenAIChatModel.builder().baseUrl(env.getRequiredProperty("ledger.model-origin"))
             .endpointPath(env.getRequiredProperty("ledger.model-path"))
             .apiKey(env.getRequiredProperty("ledger.model-key"))
@@ -42,12 +64,13 @@ class IntelligenceModels {
             .generateOptions(generation).stream(true).build();
     }
 
-    String ask(String instruction, String question) {
+    public String ask(String instruction, String question) {
         if (offline())
             return "";
         try {
-            var parts = standard.stream(List.of(new SystemMessage(instruction), new UserMessage(question)), List.of(),
-                    GenerateOptions.builder().maxTokens(420).build()).flatMapIterable(ChatResponse::getContent)
+            var parts = modelCalls.guard(() -> standard.stream(
+                    List.of(new SystemMessage(instruction), new UserMessage(question)), List.of(),
+                    GenerateOptions.builder().maxTokens(420).build())).flatMapIterable(ChatResponse::getContent)
                 .ofType(TextBlock.class).map(TextBlock::getText).collectList().block(Duration.ofSeconds(7));
             return parts == null ? "" : Data.cut(String.join("", parts), 8000);
         } catch (RuntimeException e) {
@@ -55,6 +78,9 @@ class IntelligenceModels {
         } // 外部模型不可用时，回到有界规则摘要或规则分类。
     }
 
+    /**
+     * 离线演示用的路由模型，根据会话内容生成工具调用以展示助手流程。
+     */
     static final class RoutingFixture implements Model {
         private final List<String> selected;
 

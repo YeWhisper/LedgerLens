@@ -5,6 +5,12 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
+/**
+ * 启动投研复核工作台；以 migrate 参数启动时，单独执行数据库迁移。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @SpringBootApplication
 @EnableScheduling
 public class LedgerLens {

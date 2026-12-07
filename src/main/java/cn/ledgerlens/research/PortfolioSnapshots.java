@@ -11,7 +11,12 @@ import java.util.UUID;
 import static cn.ledgerlens.research.Domain.Actor;
 import static cn.ledgerlens.research.Domain.Snapshot;
 
-/** 投研模块负责快照写入和按租户读取。工作台沿用同一份不可变估值。 */
+/**
+ * 投研模块负责快照写入和按租户读取。工作台沿用同一份不可变估值。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @Service
 public class PortfolioSnapshots {
     private final JdbcTemplate db;

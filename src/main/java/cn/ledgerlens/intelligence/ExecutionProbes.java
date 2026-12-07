@@ -1,17 +1,26 @@
 package cn.ledgerlens.intelligence;
 
+import cn.ledgerlens.intelligence.connector.ApiSchema;
+import cn.ledgerlens.intelligence.context.KnowledgeSearch;
+import cn.ledgerlens.intelligence.intent.IntentPipeline;
+import cn.ledgerlens.intelligence.skill.SkillCatalog;
 import cn.ledgerlens.ops.AssetProbe;
-import com.fasterxml.jackson.databind.JsonNode;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiFunction;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 
-/** 上线前的镜像试跑不写用户记忆。外部连接器的接口预览只解析契约，不发起业务调用。 */
+/**
+ * 上线前的镜像试跑不写用户记忆。外部连接器的接口预览只解析契约，不发起业务调用。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @Configuration
 class ExecutionProbes {
     private static AssetProbe probe(String type, BiFunction<JsonNode, JsonNode, Object> task) {

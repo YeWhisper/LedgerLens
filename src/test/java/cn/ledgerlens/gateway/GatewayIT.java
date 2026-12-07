@@ -21,6 +21,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.*;
 
+/**
+ * 通过 HTTP 核对网关消息、事件续传、A2A 任务以及会话文件的归属限制。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("demo")
 @DirtiesContext
@@ -64,6 +70,9 @@ class GatewayIT {
     JsonNode tree(HttpResponse<String> r,int expected) throws Exception {
         assertThat(r.statusCode()).as(r.body()).isEqualTo(expected);return json.readTree(r.body());
     }
+    /**
+     * 测试客户端读取的一帧 SSE 数据及其续传游标。
+     */
     record Frame(long id,JsonNode value){}
     List<Frame> frames(String content) throws Exception {
         var frames=new ArrayList<Frame>();
@@ -166,6 +175,9 @@ class GatewayIT {
         assertThat(send(request(path,token).POST(HttpRequest.BodyPublishers.noBody())).statusCode()).isEqualTo(503);
     }
 
+    /**
+     * 构造批量文档上传请求时使用的文件名、内容类型和字节。
+     */
     record File(String name,String type,byte[] data){}
     HttpResponse<String> upload(String endpoint,File... files) throws Exception {
         var bytes=new ByteArrayOutputStream();

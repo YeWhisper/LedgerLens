@@ -3,7 +3,7 @@
 param(
     [ValidateSet('analyst','reviewer','operator')][string]$Role = 'analyst',
     [string]$PostgresBin, [ValidateRange(1,65535)][int]$Port = 8217,
-    [switch]$ChooseRole, [switch]$NoBrowser, [switch]$PassThru, [switch]$Stop
+    [switch]$ChooseRole, [switch]$NoBrowser, [switch]$PassThru, [switch]$Stop, [switch]$DeepSeek
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -37,32 +37,57 @@ function Get-ProductProcess {
     $proc = Get-Process -Id $mark.pid -ErrorAction SilentlyContinue
     if ($proc -and $proc.ProcessName -in @('java','javaw') -and $proc.StartTime.ToUniversalTime().Ticks -eq [long]$mark.birth) { return $proc }
 }
-function Start-ProductJava($settings, $secret, $rsa, $jar) {
+function Start-Detached([string]$file, [string[]]$arguments) {
+    $start = [Diagnostics.ProcessStartInfo]::new($file)
+    $start.UseShellExecute = $true
+    $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    $start.WorkingDirectory = $dir
+    foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
+    [Diagnostics.Process]::Start($start)
+}
+function Start-ProductJava($settings, $secret, $rsa, $jar, $modelKey) {
     $java = (Get-Command java.exe).Source
     $config = @{DB_URL="jdbc:postgresql://127.0.0.1:$($settings.port)/postgres";DB_USER='ledger_local';DB_PASSWORD=$secret
         JWT_ISSUER='https://demo.ledgerlens.invalid';JWT_AUDIENCE='ledgerlens';DEMO_PUBLIC_KEY=[Convert]::ToBase64String($rsa.ExportSubjectPublicKeyInfo())}
+    if ($modelKey) { $config['DEEPSEEK_API_KEY'] = $modelKey }
     $prior = @{}
     try {
         foreach ($k in $config.Keys) { $prior[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k,$config[$k]) }
-        $argsList = @('-jar',('"{0}"' -f $jar),'--spring.profiles.active=demo',"--server.port=$Port",
-            '--server.address=127.0.0.1','--ledger.product.local-login=true',"--ledger.product.instance-id=$($settings.instance)")
-        $logs = @{RedirectStandardOutput=(Join-Path $dir 'service.log');RedirectStandardError=(Join-Path $dir 'service.err')}
-        Start-Process -FilePath $java -ArgumentList $argsList -WindowStyle Hidden -WorkingDirectory $dir -PassThru @logs
+        $profiles = if ($modelKey) { 'demo,deepseek' } else { 'demo' }
+        $argsList = @('-jar',$jar,"--spring.profiles.active=$profiles","--server.port=$Port",
+            '--server.address=127.0.0.1','--ledger.product.local-login=true',"--ledger.product.instance-id=$($settings.instance)",
+            "--logging.file.name=$dir/service.log")
+        Start-Detached $java $argsList
     } finally {
         foreach ($k in $prior.Keys) { [Environment]::SetEnvironmentVariable($k,$prior[$k]) }
     }
 }
 
+$switchModel = $false
+$modelKey = $env:DEEPSEEK_API_KEY
 if ($ChooseRole) {
     Write-Host '澄衡 · 持仓复核工作台'
     Write-Host '1  研究员    导入估值、发起检查'
     Write-Host '2  复核员    查看待办、通过或退回'
     Write-Host '3  运营员    管理工具、模型和工作流配置'
+    Write-Host '4  使用 DeepSeek    输入 API Key，重启本机工作台并以研究员身份进入'
     $choice = Read-Host '选择身份（回车使用研究员）'
     if ($choice -eq '2') { $Role = 'reviewer' }
     elseif ($choice -eq '3') { $Role = 'operator' }
-    elseif ($choice -notin @('','1')) { throw '请选择 1、2 或 3。' }
+    elseif ($choice -eq '4') {
+        $switchModel = $true
+        $DeepSeek = $true
+        if ([string]::IsNullOrWhiteSpace($modelKey)) {
+            $enteredKey = Read-Host 'DeepSeek API Key（隐藏输入，仅供本次服务使用）' -AsSecureString
+            $modelKey = [Net.NetworkCredential]::new('', $enteredKey).Password
+            $enteredKey.Dispose()
+        }
+    }
+    elseif ($choice -notin @('','1')) { throw '请选择 1、2、3 或 4。' }
 }
+$useDeepSeek = ![string]::IsNullOrWhiteSpace($modelKey)
+if (!$useDeepSeek) { $modelKey = $null }
+if (!$Stop -and $DeepSeek -and !$useDeepSeek) { throw '请设置 DEEPSEEK_API_KEY，或双击启动器后选择 4。' }
 if (!$PostgresBin) {
     $pg = Get-Command pg_ctl.exe -ErrorAction SilentlyContinue
     $candidates = @($env:POSTGRES_BIN, $(if ($pg) { Split-Path $pg.Source }), 'D:\db\PostgreSQL 18\bin')
@@ -72,11 +97,12 @@ if (!$PostgresBin) {
 }
 if (!$PostgresBin -or !(Test-Path -LiteralPath "$PostgresBin/pg_ctl.exe")) { throw '请用 -PostgresBin 指定已安装的 PostgreSQL bin 目录。' }
 if ($Stop -and !(Test-Path -LiteralPath $stateFile)) { return }
-$null = [IO.Directory]::CreateDirectory($dir)
-$acl = Get-Acl -LiteralPath $dir
+$folder = [IO.Directory]::CreateDirectory($dir)
+# 只更新 DACL；普通桌面账号无需读取或改写系统审计规则。
+$acl = [IO.FileSystemAclExtensions]::GetAccessControl($folder,[Security.AccessControl.AccessControlSections]::Access)
 $acl.SetAccessRuleProtection($true,$false)
 $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().User,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-Set-Acl -LiteralPath $dir -AclObject $acl
+[IO.FileSystemAclExtensions]::SetAccessControl($folder,$acl)
 # 文件锁覆盖首次初始化，两个同时打开的窗口会复用同一个服务。
 $lock = $null
 for ($i=0; $i -lt 180 -and !$lock; $i++) {
@@ -110,6 +136,11 @@ try {
         Write-Host "工作台已停止。数据保存在 $dir"
         return
     }
+    if ($product -and $switchModel) {
+        $product.Kill()
+        $product.WaitForExit()
+        $product = $null
+    }
     if (!$product) {
         $jar = @("$root/ledgerlens-2.0.0.jar","$root/target/ledgerlens-2.0.0.jar") |
             Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
@@ -125,20 +156,21 @@ try {
         }
         & "$PostgresBin/pg_ctl.exe" -D $database status *> $null
         if ($LASTEXITCODE -ne 0) {
-            $pgArgs = @('-D',('"{0}"' -f $database),'-l',('"{0}"' -f (Join-Path $dir 'postgres.log')),'-o',('"-h 127.0.0.1 -p {0}"' -f $settings.port),'-w','start')
-            $pgStart = Start-Process -FilePath "$PostgresBin/pg_ctl.exe" -ArgumentList $pgArgs -WindowStyle Hidden -PassThru
+            $pgArgs = @('-D',$database,'-l',(Join-Path $dir 'postgres.log'),'-o',("-h 127.0.0.1 -p {0}" -f $settings.port),'-w','start')
+            $pgStart = Start-Detached "$PostgresBin/pg_ctl.exe" $pgArgs
             $pgStart.WaitForExit()
             if ($pgStart.ExitCode) { throw "启动数据库失败，见 $dir/postgres.log" }
         }
-        $product = Start-ProductJava $settings $secret $rsa $jar
-        @{pid=$product.Id;birth=[string]$product.StartTime.ToUniversalTime().Ticks;port=$Port} | ConvertTo-Json | Set-Content -LiteralPath $processFile
+        $product = Start-ProductJava $settings $secret $rsa $jar $modelKey
+        @{pid=$product.Id;birth=[string]$product.StartTime.ToUniversalTime().Ticks;port=$Port;deepseek=$useDeepSeek} | ConvertTo-Json | Set-Content -LiteralPath $processFile
     } else {
-        $usedPort = (Get-Content -LiteralPath $processFile -Raw | ConvertFrom-Json).port
-        $base = "http://127.0.0.1:$usedPort"
+        $running = Get-Content -LiteralPath $processFile -Raw | ConvertFrom-Json
+        if ($useDeepSeek -and !$running.deepseek) { throw '当前工作台使用离线模型，请选择启动器第 4 项切换，或先执行 -Stop 再用 -DeepSeek 启动。' }
+        $base = "http://127.0.0.1:$($running.port)"
     }
     $ready = $false
     for ($i=0; $i -lt 120; $i++) {
-        if ($product.HasExited) { throw "工作台启动失败，见 $dir/service.log 和 service.err" }
+        if ($product.HasExited) { throw "工作台启动失败，见 $dir/service.log" }
         try {
             $ready = (Invoke-RestMethod "$base/review/config" -TimeoutSec 2).instanceId -ceq $settings.instance -and
                 (Invoke-RestMethod "$base/actuator/health/readiness" -TimeoutSec 2).status -eq 'UP'

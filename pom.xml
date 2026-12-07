@@ -74,6 +74,7 @@
         </dependency>
         <dependency>
             <groupId>io.agentscope</groupId>
+            <!-- AgentScope 2.0.5 在此扩展中提供 DeepSeekModelProvider 和 DeepSeekFormatter。 -->
             <artifactId>agentscope-extensions-model-openai</artifactId>
             <version>${agentscope.version}</version>
         </dependency>

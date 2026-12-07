@@ -38,7 +38,7 @@ const examples = {
             children: [{id: 'policy', terms: ['限额', '制度'], skills: ['policy_search'], priority: 20}]
         }]
     },
-    MODEL: {modelName: 'approved-model', maxTokens: 512, temperature: 0.2},
+    MODEL: {modelName: 'deepseek-flash', maxTokens: 512, temperature: 0.2},
     WORKFLOW: {
         strategy: 'GRAPH',
         rounds: 1,

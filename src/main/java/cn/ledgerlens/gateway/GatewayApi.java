@@ -1,20 +1,13 @@
 package cn.ledgerlens.gateway;
 
+import cn.ledgerlens.gateway.execution.PlatformInput;
+import cn.ledgerlens.gateway.execution.PlatformStore;
 import cn.ledgerlens.security.Identity;
 import cn.ledgerlens.shared.Problem;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
-import org.springframework.http.codec.ServerSentEvent;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
-import org.springframework.web.bind.annotation.*;
-import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
-import reactor.core.scheduler.Schedulers;
-
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -25,12 +18,27 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.codec.ServerSentEvent;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.web.bind.annotation.*;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
-import static cn.ledgerlens.gateway.PlatformInput.Request;
+import static cn.ledgerlens.gateway.execution.PlatformInput.Request;
 
+/**
+ * 受理研究助手请求，提供运行状态、会话历史和按游标重放的事件。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @RestController
 @RequestMapping("/v2")
-class GatewayApi {
+public class GatewayApi {
     private final PlatformStore store;
     private final ObjectMapper json;
     private final Semaphore clients = new Semaphore(96);
@@ -119,7 +127,7 @@ class GatewayApi {
     }
 
     @GetMapping(value = "/runs/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    Flux<ServerSentEvent<JsonNode>> events(JwtAuthenticationToken auth, @PathVariable UUID id,
+    public Flux<ServerSentEvent<JsonNode>> events(JwtAuthenticationToken auth, @PathVariable UUID id,
         @RequestHeader(value = "Last-Event-ID", defaultValue = "0") long after) {
         if (after < 0)
             throw Problem.bad("INVALID_CURSOR");

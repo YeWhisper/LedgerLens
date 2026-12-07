@@ -43,6 +43,7 @@ management:
     show-details: never
 logging.level.io.agentscope: OFF
 ledger:
+  model.max-concurrent-calls: ${MODEL_MAX_CONCURRENT_CALLS:8}
   issuer: ${JWT_ISSUER}
   audience: ${JWT_AUDIENCE:ledgerlens}
   jwks: ${JWT_JWKS_URI:}

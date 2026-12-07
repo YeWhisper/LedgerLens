@@ -1,5 +1,7 @@
 package cn.ledgerlens.flow;
 
+import cn.ledgerlens.flow.strategy.StrategyRunner;
+
 import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentEvent;
@@ -11,17 +13,22 @@ import io.agentscope.core.middleware.ReasoningInput;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.ToolParam;
 import jakarta.annotation.PreDestroy;
-import org.springframework.stereotype.Service;
-import reactor.core.publisher.Flux;
-
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import org.springframework.stereotype.Service;
+import reactor.core.publisher.Flux;
 
 import static cn.ledgerlens.flow.FlowTypes.*;
 
+/**
+ * 根据工作流计划执行节点、续租和记录检查点，并在暂停或重试时衔接原来的进度。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @Service
 public class FlowEngine implements AutoCloseable {
     private final FlowStore store;
@@ -33,7 +40,7 @@ public class FlowEngine implements AutoCloseable {
             new ThreadPoolExecutor.CallerRunsPolicy());
     private final ThreadLocal<UUID> invoking = new ThreadLocal<>();
 
-    FlowEngine(FlowStore store, List<Interceptor> interceptors, List<Resource> resources) {
+    public FlowEngine(FlowStore store, List<Interceptor> interceptors, List<Resource> resources) {
         this.store = store;
         this.interceptors = interceptors;
         this.resources = resources;
@@ -179,6 +186,9 @@ public class FlowEngine implements AutoCloseable {
         return new WorkflowTool(parent, plan, invoker, link);
     }
 
+    /**
+     * 保存本次执行挂载的资源句柄，在执行结束时按挂载的逆序关闭。
+     */
     private static final class Mounted implements AutoCloseable {
         final Deque<AutoCloseable> handles = new ArrayDeque<>();
 
@@ -203,6 +213,9 @@ public class FlowEngine implements AutoCloseable {
         }
     }
 
+    /**
+     * 把子流程包装成父智能体可以调用的工具，并将该次调用绑定到父流程。
+     */
     public final class WorkflowTool {
         private final Context parent;
         private final Plan plan;

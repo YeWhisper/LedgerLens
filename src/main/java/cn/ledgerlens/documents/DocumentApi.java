@@ -15,6 +15,12 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.*;
 
+/**
+ * 接收单份或整批上传的研究材料，并向上传者提供文档分块查询。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @RestController
 @RequestMapping("/v2")
 class DocumentApi {

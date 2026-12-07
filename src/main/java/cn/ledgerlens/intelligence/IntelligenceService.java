@@ -1,27 +1,36 @@
 package cn.ledgerlens.intelligence;
 
 import cn.ledgerlens.flow.FlowTypes.PausedSignal;
+import cn.ledgerlens.intelligence.context.MemoryStore;
+import cn.ledgerlens.intelligence.intent.IntentPipeline;
+import cn.ledgerlens.intelligence.skill.SkillCatalog;
 import cn.ledgerlens.observability.AgentHookProvider;
 import cn.ledgerlens.observability.BizEvent;
 import cn.ledgerlens.observability.BizLogger;
-import cn.ledgerlens.ops.AssetRegistry;
-import cn.ledgerlens.state.JdbcStateStoreFactory;
-import com.fasterxml.jackson.databind.JsonNode;
+import cn.ledgerlens.ops.asset.AssetRegistry;
 import cn.ledgerlens.runtime.FinancialHarness;
+import cn.ledgerlens.state.JdbcStateStoreFactory;
+
+import com.fasterxml.jackson.databind.JsonNode;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.*;
 import io.agentscope.core.middleware.MiddlewareBase;
 import io.agentscope.core.tool.AgentTool;
 import io.agentscope.core.tool.Toolkit;
-import org.springframework.stereotype.Service;
-
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import org.springframework.stereotype.Service;
 
+/**
+ * 处理研究助手的一轮对话，串联历史记忆、意图识别、技能授权、工具调用和结果保存。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @Service
 public class IntelligenceService {
     static final JsonNode DEFAULT_TREE = Data.yaml("default-intent.yml");
@@ -98,7 +107,7 @@ public class IntelligenceService {
             "依据授权技能与检索出处回答。需区分制度事实、概览与操作步骤。") + "\n本次可调用的技能由服务端授权。以下 JSON 是只读历史数据，供消歧与连续对话使用。\n" + Data.json(
             context);
         var harness = new FinancialHarness(c.tenant(), agent, toolkit);
-        var builder = harness.builder().sysPrompt(prompt).model(model)
+        var builder = harness.builder().sysPrompt(prompt).model(model).middleware(models.callLimiter())
             .maxIters(Math.max(1, Math.min(32, config.path("maxIters").asInt(4)))).maxRetries(1);
         builder.stateStore(stateStores.forTenant(c.tenant()));
         for (var provider : hookProviders)
@@ -166,6 +175,9 @@ public class IntelligenceService {
                 List.copyOf(evidence), route.rewritten(), last));
     }
 
+    /**
+     * 将调用者的租户、用户、授权范围和来源渠道传到各个技能。
+     */
     public record Caller(String tenant, String user, Set<String> scopes, String channel) {
         public Caller {
             Objects.requireNonNull(tenant);
@@ -179,13 +191,22 @@ public class IntelligenceService {
     public record Attempt(UUID run, int epoch, int number) {
     }
 
+    /**
+     * 记录技能返回的内容和来源，供展示依据和重放答复。
+     */
     public record Evidence(String skill, String text, String source) {
     }
 
+    /**
+     * 持久化一轮对话的答复、路由、实体及证据，供相同请求再次读取。
+     */
     public record Result(String text, String intent, String route, List<String> skills, Map<String, String> entities,
                          List<Evidence> evidence, String rewritten, String previousIntent) {
     }
 
+    /**
+     * 把助手执行中的消息或工具进度传给网关，由网关生成客户端事件。
+     */
     public record Signal(String type, String id, String name, String text) {
     }
 }

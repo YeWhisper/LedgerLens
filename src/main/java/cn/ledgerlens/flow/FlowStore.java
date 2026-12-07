@@ -16,9 +16,15 @@ import java.util.UUID;
 
 import static cn.ledgerlens.flow.FlowTypes.*;
 
-/** 每次数据库更新仅占用一个短事务。模型调用期间不持有数据库连接或数据库锁。 */
+/**
+ * 保存流程租约、节点检查点和待办进度，支持中断后从已完成节点继续。
+ * 每次数据库更新仅占用一个短事务。模型调用期间不持有数据库连接或数据库锁。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @Repository
-class FlowStore {
+public class FlowStore {
     final JdbcTemplate db;
     private final ObjectMapper json;
     private final TransactionTemplate tx;
@@ -169,14 +175,14 @@ class FlowStore {
         });
     }
 
-    List<Map<String, Object>> events(UUID id, String tenant, String user, long after) {
+    public List<Map<String, Object>> events(UUID id, String tenant, String user, long after) {
         access(id, tenant, user);
         return db.queryForList(
             "SELECT seq,kind,node,detail,at FROM flow_event WHERE run_id=? AND seq>? ORDER BY seq LIMIT 200", id,
             after);
     }
 
-    Map<String, Object> view(UUID id, String tenant, String user) {
+    public Map<String, Object> view(UUID id, String tenant, String user) {
         var item = access(id, tenant, user);
         var response = new LinkedHashMap<String, Object>(item);
         response.put("steps",
@@ -193,7 +199,7 @@ class FlowStore {
             user).stream().findFirst().orElseThrow(FlowStore::notFound);
     }
 
-    void control(UUID id, String tenant, String user, boolean resume) {
+    public void control(UUID id, String tenant, String user, boolean resume) {
         tx.executeWithoutResult(s -> {
             List<Context> contexts = db.query("""
                 SELECT question FROM flow_instance WHERE id=? AND tenant=? AND owner_id=? FOR UPDATE
@@ -287,12 +293,21 @@ class FlowStore {
         }
     }
 
+    /**
+     * 领取流程后的凭据，包含写回所需的令牌、固定的计划和可回放的结果。
+     */
     record Lease(UUID token, Plan plan, Result cached) {
     }
 
+    /**
+     * 表示当前执行者已失去租约，后续结果不能再写入该流程。
+     */
     static final class Lost extends RuntimeException {
     }
 
+    /**
+     * 通知执行器当前流程已暂停，停止推进后续步骤。
+     */
     static final class Paused extends RuntimeException {
     }
 }

@@ -9,6 +9,12 @@ import org.apache.pdfbox.pdmodel.font.*;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.Test;
 
+/**
+ * 核对研究材料解析得到的文本块、位置和元数据。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 class DocumentParsingTest {
     final Documents parser=new Documents(null,null,null,null);
 

@@ -13,6 +13,12 @@ import java.util.spi.ToolProvider;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
+/**
+ * 检查按业务划分的模块之间是否存在循环依赖。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 class ModuleBoundariesTest {
     @Test void businessModulesHaveNoCircularDependencies() throws Exception {
         Path classes = Path.of(LedgerLens.class.getProtectionDomain().getCodeSource().getLocation().toURI());
@@ -22,8 +28,8 @@ class ModuleBoundariesTest {
         assertEquals(0, jdeps.run(writer, writer, "--ignore-missing-deps", "-verbose:package",
                 "-filter:none", classes.toString()), output::toString);
 
-        // jdeps 查看实际编译后的引用。只比较本应用的包，忽略模块内的自引用。
-        var internal = Pattern.compile("^\\s*(cn\\.ledgerlens(?:\\.\\w+)*)\\s+->\\s+(cn\\.ledgerlens(?:\\.\\w+)*)\\s+.*$");
+        // jdeps 查看实际编译后的引用。以 cn.ledgerlens 下第一级包标识业务模块；模块内部的子包引用不构成模块间依赖。
+        var internal = Pattern.compile("^\\s*(cn\\.ledgerlens(?:\\.\\w+)?)(?:\\.\\w+)*\\s+->\\s+(cn\\.ledgerlens(?:\\.\\w+)?)(?:\\.\\w+)*\\s+.*$");
         Map<String, Set<String>> dependencies = new HashMap<>();
         output.toString().lines().map(internal::matcher).filter(m -> m.matches()).forEach(m -> {
             String from = m.group(1), to = m.group(2);

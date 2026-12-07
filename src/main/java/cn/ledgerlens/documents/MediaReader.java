@@ -16,6 +16,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
 
+/**
+ * 调用部署方配置的媒体识别接口，把非文本附件转成可检索的文字。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @Service
 class MediaReader {
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();

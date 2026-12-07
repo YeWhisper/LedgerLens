@@ -9,7 +9,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.*;
 
-/** 每个实例绑定一个受信租户。比较、写入和返回新版本在同一条 SQL 中，跨实例依然原子。 */
+/**
+ * 在 PostgreSQL 中保存 AgentScope 会话状态并支持按预期版本写入。
+ * 每个实例绑定一个受信租户。比较、写入和返回新版本在同一条 SQL 中，跨实例依然原子。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 final class JdbcAgentStateStore implements AgentStateStore {
     private final JdbcTemplate db;
     private final ObjectMapper json;

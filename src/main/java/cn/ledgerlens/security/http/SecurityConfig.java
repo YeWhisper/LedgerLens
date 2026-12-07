@@ -1,0 +1,105 @@
+package cn.ledgerlens.security.http;
+
+import java.net.URI;
+import java.security.KeyFactory;
+import java.security.interfaces.RSAPublicKey;
+import java.security.spec.X509EncodedKeySpec;
+import java.util.Base64;
+import java.util.List;
+import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2Error;
+import org.springframework.security.oauth2.core.OAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtValidators;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.web.SecurityFilterChain;
+
+/**
+ * 配置 API 的身份验证及访问规则，并按部署模式选择 JWT 验签方式。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
+@Configuration
+class SecurityConfig {
+    private static final Pattern ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9@._:/-]{0,119}");
+
+    @Bean
+    @org.springframework.core.annotation.Order(1)
+    SecurityFilterChain apiSecurity(HttpSecurity http, @Value("${ledger.starter.enabled:false}") boolean embedded,
+        @org.springframework.beans.factory.annotation.Qualifier("ledgerJwtDecoder") JwtDecoder decoder)
+        throws Exception {
+        if (embedded)
+            http.securityMatcher("/v1/runs/**", "/v1/reviews", "/v1/snapshots/**", "/v1/ops/**", "/v1/flows/**",
+                "/v2/runs/**", "/v2/threads/**", "/v2/documents/**", "/v2/messages", "/v2/text", "/v2/peers/**",
+                "/v2/a2a/**", "/v2/ag-ui/**", "/console/**", "/studio/**", "/.well-known/agent-card.json",
+                "/review/**", "/v1/session", "/v1/session/links", "/actuator/prometheus");
+        return http.csrf(csrf -> csrf.disable())
+            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS)).authorizeHttpRequests(
+                a -> a.dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC,
+                        jakarta.servlet.DispatcherType.ERROR).permitAll()
+                    .requestMatchers(HttpMethod.GET, "/", "/review/**", "/console/**", "/studio/**", "/.well-known/agent-card.json")
+                    .permitAll().requestMatchers(HttpMethod.POST, "/review/exchange").permitAll()
+                    .requestMatchers("/v1/session", "/v1/session/links").hasAnyAuthority("SCOPE_research", "SCOPE_review")
+                    .requestMatchers("/v1/ops/**", "/actuator/prometheus").hasAuthority("SCOPE_ops")
+                    .requestMatchers("/v2/**", "/v1/flows/**").hasAuthority("SCOPE_research")
+                    .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
+                    .requestMatchers(HttpMethod.GET, "/actuator/metrics", "/actuator/metrics/**")
+                    .hasAuthority("SCOPE_ops").requestMatchers(HttpMethod.PUT, "/v1/snapshots/*")
+                    .hasAuthority("SCOPE_ingest").requestMatchers(HttpMethod.POST, "/v1/runs")
+                    .hasAuthority("SCOPE_research").requestMatchers(HttpMethod.POST, "/v1/runs/*/review")
+                    .hasAuthority("SCOPE_review").requestMatchers(HttpMethod.POST, "/v1/runs/*/hitl/**")
+                    .hasAuthority("SCOPE_review").requestMatchers(HttpMethod.GET, "/v1/reviews")
+                    .hasAuthority("SCOPE_review").requestMatchers(HttpMethod.GET, "/v1/runs/**")
+                    .hasAnyAuthority("SCOPE_research", "SCOPE_review").anyRequest().denyAll())
+            .oauth2ResourceServer(s -> s.jwt(j -> j.decoder(decoder))).build();
+    }
+
+    @Bean(name = "ledgerJwtDecoder")
+    @Profile("!demo")
+    JwtDecoder productionDecoder(@Value("${ledger.jwks}") URI jwks, @Value("${ledger.issuer}") String issuer,
+        @Value("${ledger.audience}") String audience) {
+        if (!"https".equals(jwks.getScheme()) || jwks.getHost() == null) {
+            throw new IllegalArgumentException("JWT_JWKS_URI requires HTTPS");
+        }
+        return validate(NimbusJwtDecoder.withJwkSetUri(jwks.toString()).build(), issuer, audience);
+    }
+
+    @Bean(name = "ledgerJwtDecoder")
+    @Profile("demo")
+    JwtDecoder demoDecoder(@Value("${ledger.demo-public-key}") String der, @Value("${ledger.issuer}") String issuer,
+        @Value("${ledger.audience}") String audience) throws Exception {
+        var key = (RSAPublicKey)KeyFactory.getInstance("RSA")
+            .generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(der)));
+        return validate(NimbusJwtDecoder.withPublicKey(key).build(), issuer, audience);
+    }
+
+    private JwtDecoder validate(NimbusJwtDecoder decoder, String issuer, String audience) {
+        if (issuer.isBlank() || audience.isBlank())
+            throw new IllegalArgumentException("JWT issuer/audience required");
+        OAuth2TokenValidator<Jwt> claims = jwt -> {
+            Object tenant = jwt.getClaims().get("tenant_id");
+            Object sub = jwt.getClaims().get("sub");
+            Object aud = jwt.getClaims().get("aud");
+            if (jwt.getExpiresAt() != null && aud instanceof List<?> list && list.contains(
+                audience) && tenant instanceof String t && ID.matcher(t)
+                .matches() && sub instanceof String s && ID.matcher(s).matches()) {
+                return OAuth2TokenValidatorResult.success();
+            }
+            return OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token"));
+        };
+        decoder.setJwtValidator(
+            new DelegatingOAuth2TokenValidator<>(JwtValidators.createDefaultWithIssuer(issuer), claims));
+        return decoder;
+    }
+}

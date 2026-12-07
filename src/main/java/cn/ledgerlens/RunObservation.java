@@ -13,7 +13,12 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
-/** W3C trace 跨越 HTTP、数据库队列和线程池。只把运行 ID 放日志，指标标签保持有限基数。 */
+/**
+ * W3C trace 跨越 HTTP、数据库队列和线程池。只把运行 ID 放日志，指标标签保持有限基数。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @Component
 public class RunObservation {
     private static final Logger log = LoggerFactory.getLogger("ledgerlens.audit");
@@ -69,13 +74,22 @@ public class RunObservation {
             }
     }
 
+    /**
+     * 接收一次业务阶段的观测记录，供宿主接入自己的输出渠道。
+     */
     public interface Provider {
         void record(Phase observation);
     }
 
+    /**
+     * 跨线程或数据库队列传递的父调用链标识和采样决定。
+     */
     public record Parent(String traceId, String spanId, Boolean sampled) {
     }
 
+    /**
+     * 描述运行中某个业务阶段的耗时和结果。
+     */
     public record Phase(String layer, String action, long nanos, UUID runId, String outcome) {
     }
 }

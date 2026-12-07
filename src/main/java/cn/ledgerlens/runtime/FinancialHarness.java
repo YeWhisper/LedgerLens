@@ -13,7 +13,12 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
 import java.util.Set;
 
-/** 每次执行独享 Harness 工作区。报告仅持久化已确认的工具和转录条数，原始对话留在本次调用内。 */
+/**
+ * 每次执行独享 Harness 工作区。报告仅持久化已确认的工具和转录条数，原始对话留在本次调用内。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 public final class FinancialHarness implements AutoCloseable {
     private final HarnessAgent.Builder builder;
     private final ObjectStoreTranscriptStore transcripts;
@@ -35,7 +40,7 @@ public final class FinancialHarness implements AutoCloseable {
             .transcriptStore(transcripts)   // 转录存储
             .transcriptTenant(tenant)       // 记录租户
             .disableSessionPersistence()    // 禁用会话持久化
-            .enableAgentTracingLog(false) // 开启代理追踪日志
+            .enableAgentTracingLog(false)   // 避免 SDK 追踪日志记录原始消息
             .disableFilesystemTools()       // 禁用文件系统工具
             .disableShellTool()             // 禁用shell工具
             .disableWebTools()              // 禁用web工具

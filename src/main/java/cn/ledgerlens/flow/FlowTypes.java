@@ -3,34 +3,57 @@ package cn.ledgerlens.flow;
 import java.util.*;
 import java.util.regex.Pattern;
 
-/** Plan 只声明编排。身份、模型与工具句柄均由实际调用方绑定。 */
+/**
+ * Plan 只声明编排。身份、模型与工具句柄均由实际调用方绑定。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 public final class FlowTypes {
     private static final Pattern NAME = Pattern.compile("[a-zA-Z][a-zA-Z0-9_.-]{0,63}");
 
     private FlowTypes() {
     }
 
+    /**
+     * 决定流程如何选择节点、安排执行顺序以及结束迭代。
+     */
     public enum Strategy {ONE_AGENT, PARALLEL, SEQUENTIAL, LOOP, MSG_HUB, DEBATE, GRAPH, ROUTING, SUPERVISOR}
 
+    /**
+     * 标记拦截器可以观察的流程生命周期阶段。
+     */
     public enum Hook {
         BEFORE_RUN, AFTER_IDENTITY, BEFORE_MOUNT, AFTER_MOUNT, BEFORE_STRATEGY, BEFORE_STEP, BEFORE_AGENT, AFTER_AGENT,
         AFTER_STEP, AFTER_STRATEGY, ON_FAILURE, AFTER_RUN
     }
 
+    /**
+     * 节点执行入口，接收上下文和任务并返回智能体答复。
+     */
     @FunctionalInterface
     public interface Invoker {
         Reply invoke(Call call);
     }
 
+    /**
+     * 接收流程生命周期通知，供宿主记录或检查指定阶段。
+     */
     @FunctionalInterface
     public interface Interceptor {
         void on(Hook hook, Context ctx, String subject);
     }
 
+    /**
+     * 为一次流程执行挂载资源，并将释放句柄交给引擎。
+     */
     public interface Resource {
         AutoCloseable mount(Context ctx, Plan plan);
     }
 
+    /**
+     * 将一次流程运行绑定到租户、发起人和原始问题。
+     */
     public record Context(UUID runId, String tenant, String user, String question) {
         public Context {
             Objects.requireNonNull(runId);
@@ -39,6 +62,9 @@ public final class FlowTypes {
         }
     }
 
+    /**
+     * 定义一个节点要调用的智能体、执行的任务和依赖的前置节点。
+     */
     public record Node(String id, String agent, String task, List<String> dependsOn) {
         public Node {
             if (id == null || !NAME.matcher(id).matches() || agent == null || !NAME.matcher(agent)
@@ -50,6 +76,9 @@ public final class FlowTypes {
         }
     }
 
+    /**
+     * 保存经校验的编排策略、节点及轮数，供运行和恢复共用。
+     */
     public record Plan(Strategy strategy, List<Node> nodes, int rounds) {
         public Plan {
             Objects.requireNonNull(strategy);
@@ -86,10 +115,16 @@ public final class FlowTypes {
         }
     }
 
+    /**
+     * 描述本次节点调用的轮次、上游输出和可选后继。
+     */
     public record Call(Context context, Node node, String step, int round, Map<String, String> upstream,
                        List<String> candidates, String todoHint) {
     }
 
+    /**
+     * 保存节点答复，以及路由或循环策略需要的下一节点和结束标记。
+     */
     public record Reply(String text, String next, boolean done) {
         public Reply {
             if (text == null || text.length() > 32768)
@@ -99,6 +134,9 @@ public final class FlowTypes {
         }
     }
 
+    /**
+     * 汇总一次流程的状态、答复正文及各节点输出。
+     */
     public record Result(String status, String text, Map<String, String> outputs) {
     }
 

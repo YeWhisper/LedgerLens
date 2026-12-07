@@ -8,7 +8,13 @@ import java.util.UUID;
 
 import static cn.ledgerlens.flow.FlowTypes.Call;
 
-/** 工具拥有当前租约与调用者身份。模型只能填写标题或步骤编号。 */
+/**
+ * 为智能体提供创建、推进和查询当前流程待办的工具。
+ * 工具拥有当前租约与调用者身份。模型只能填写标题或步骤编号。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 public final class TodoTools {
     private final FlowStore store;
     private final Call call;

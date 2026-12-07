@@ -3,7 +3,12 @@ package cn.ledgerlens.shared;
 import java.text.Normalizer;
 import java.util.regex.Pattern;
 
-/** 组合查询无需个人联系方式。只处理能可靠识别的常见格式，原始问题不写入任务表。 */
+/**
+ * 组合查询无需个人联系方式。只处理能可靠识别的常见格式，原始问题不写入任务表。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 public final class InputPrivacy {
     private static final Pattern EMAIL = Pattern.compile("(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}");
     private static final Pattern NUMBER =

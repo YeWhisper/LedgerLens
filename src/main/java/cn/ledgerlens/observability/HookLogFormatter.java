@@ -6,7 +6,12 @@ import org.springframework.stereotype.Component;
 
 import java.util.Map;
 
-/** 将 AgentScope Hook 归一到五个可观测阶段，是日志提取方的第二个 SPI。 */
+/**
+ * 将 AgentScope Hook 归一到五个可观测阶段，是日志提取方的第二个 SPI。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @Component
 public class HookLogFormatter {
     public Observation format(HookEvent event) {
@@ -23,8 +28,14 @@ public class HookLogFormatter {
         return new Observation(stage, type.name(), outcome, Map.of("agent", agent));
     }
 
+    /**
+     * 区分智能体调用、推理、工具执行、摘要和异常事件。
+     */
     public enum Stage {CALL, REASONING, TOOL, SUMMARY, ERROR}
 
+    /**
+     * 将一次钩子回调整理为日志提供者可以消费的阶段、结果及字段。
+     */
     public record Observation(Stage stage, String action, String outcome, Map<String, String> fields) {
     }
 }

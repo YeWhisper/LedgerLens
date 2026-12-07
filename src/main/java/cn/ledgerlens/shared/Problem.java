@@ -2,6 +2,12 @@ package cn.ledgerlens.shared;
 
 import org.springframework.http.HttpStatus;
 
+/**
+ * 将业务错误码与 HTTP 状态绑定，供各接口返回一致的错误结果。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 public final class Problem extends RuntimeException {
     private final HttpStatus status;
 

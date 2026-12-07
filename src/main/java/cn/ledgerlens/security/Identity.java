@@ -5,6 +5,12 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import java.util.Set;
 import java.util.TreeSet;
 
+/**
+ * 从已认证的 JWT 提取租户、用户和权限范围，供业务模块作访问判断。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 public record Identity(String tenant, String user, Set<String> scopes) {
     public static Identity from(JwtAuthenticationToken t) {
         var scopes = new TreeSet<String>();

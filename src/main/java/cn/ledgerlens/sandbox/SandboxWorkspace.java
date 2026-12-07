@@ -18,7 +18,12 @@ import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** 宿主只运行管理员选定的 OCI 客户端。金融命令、文件和资源限制在隔离实例中生效。 */
+/**
+ * 宿主只运行管理员选定的 OCI 客户端。金融命令、文件和资源限制在隔离实例中生效。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @Component
 public class SandboxWorkspace {
     private static final String KEEPER = """
@@ -156,6 +161,7 @@ public class SandboxWorkspace {
             Process child = process;
             pipe = pipes.submit(() -> {
                 try (var output = child.getOutputStream()) {
+                    // 把input写到child中 也就是说把内容输出到执行程序中
                     output.write(input);
                 }
                 try (var stream = child.getInputStream()) {
@@ -187,9 +193,15 @@ public class SandboxWorkspace {
         pipes.shutdownNow();
     }
 
+    /**
+     * 保存容器命令退出码和返回字节，供调用方判断执行结果。
+     */
     private record Result(int code, byte[] data) {
     }
 
+    /**
+     * 将沙箱工具固定到当前用户和会话，模型只能操作该工作区中的文件。
+     */
     public final class Bound {
         private final Identity who;
         private final UUID thread;

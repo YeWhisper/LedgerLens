@@ -20,6 +20,12 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
 
+/**
+ * 解析研究材料并保存带位置的文本块，助手回答问题时可按文档归属检索原文。
+ *
+ * @author LedgerLens
+ * @since 2.0.0
+ */
 @Service
 public class Documents {
     private final JdbcTemplate db;
@@ -158,6 +164,9 @@ public class Documents {
 
     // 只将与问题最相关的文本块放入有限的模型窗口，保留文档与块号供核对。
     public String excerpts(String tenant, String user, List<UUID> ids, String question) {
+        /**
+         * 将候选文本块与所属文档和相关度分数放在一起，供本次摘录排序。
+         */
         record Hit(UUID id, JsonNode chunk, long score) {
         }
         var hits = new ArrayList<Hit>();
@@ -177,15 +186,27 @@ public class Documents {
         return out.toString();
     }
 
+    /**
+     * 一段可引用的原文，保留段序和在材料中的位置。
+     */
     record Chunk(int part, String location, String text) {
     }
 
+    /**
+     * 文件解析后的文本块及元数据，供入库步骤使用。
+     */
     record Parsed(List<Chunk> chunks, Map<String, Object> metadata) {
     }
 
+    /**
+     * 返回给上传者的文档编号、分块数量及解析信息。
+     */
     record Receipt(UUID id, String name, int chunks, Map<String, Object> metadata) {
     }
 
+    /**
+     * 已完成解析但尚未入库的文件，保留原始字节和摘要以便归档。
+     */
     record Prepared(String name, String mime, String digest, Parsed parsed, byte[] raw) {
     }
 }

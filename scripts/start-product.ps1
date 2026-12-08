@@ -3,7 +3,7 @@
 param(
     [ValidateSet('analyst','reviewer','operator')][string]$Role = 'analyst',
     [string]$PostgresBin, [ValidateRange(1,65535)][int]$Port = 8217,
-    [switch]$ChooseRole, [switch]$NoBrowser, [switch]$PassThru, [switch]$Stop, [switch]$DeepSeek
+    [switch]$ChooseRole, [switch]$NoBrowser, [switch]$PassThru, [switch]$Stop, [switch]$DeepSeek, [switch]$Vue
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -180,9 +180,18 @@ try {
     }
     if (!$ready) { throw "未能确认本机工作台身份或就绪状态，见 $dir/service.log" }
     if ($NoBrowser -and !$PassThru) { Write-Host "工作台已就绪 $base/"; return }
+    $entryPage = "$base/review/index.html"
+    if ($Vue) {
+        # 票据只能在签发它的服务兑换，先核对 Vite 代理指向同一个本机实例。
+        $frontend = 'http://127.0.0.1:5173'
+        try { $frontendConfig = Invoke-RestMethod "$frontend/review/config" -TimeoutSec 3 }
+        catch { throw '无法连接 Vue 工作台，请先在 frontend 目录执行 npm run dev，并检查后端代理端口。' }
+        if ($frontendConfig.instanceId -cne $settings.instance) { throw 'Vite 代理连接了其他实例，请检查 LEDGER_BACKEND_ORIGIN。' }
+        $entryPage = "$frontend/workbench/"
+    }
     $link = Invoke-RestMethod -Method Post -Uri "$base/v1/session/links" -Headers @{Authorization="Bearer $(Get-AccessToken $rsa $Role)"}
-    $entry = "$base/review/index.html#ticket=$($link.ticket)"
+    $entry = "$entryPage#ticket=$($link.ticket)"
     if ($PassThru) { return $entry }
     Start-Process -FilePath $entry
-    Write-Host "工作台已打开 $base/"
+    Write-Host "工作台已打开 $entryPage"
 } finally { $rsa.Dispose(); $lock.Dispose() }

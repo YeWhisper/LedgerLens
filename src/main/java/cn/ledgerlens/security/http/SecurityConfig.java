@@ -50,7 +50,9 @@ class SecurityConfig {
                         jakarta.servlet.DispatcherType.ERROR).permitAll()
                     .requestMatchers(HttpMethod.GET, "/", "/review/**", "/console/**", "/studio/**", "/.well-known/agent-card.json")
                     .permitAll().requestMatchers(HttpMethod.POST, "/review/exchange").permitAll()
-                    .requestMatchers("/v1/session", "/v1/session/links").hasAnyAuthority("SCOPE_research", "SCOPE_review")
+                    // 运营账号也需要读取自己的身份，以进入配置运营页。
+                    .requestMatchers(HttpMethod.GET, "/v1/session").hasAnyAuthority("SCOPE_research", "SCOPE_review", "SCOPE_ops")
+                    .requestMatchers("/v1/session/links").hasAnyAuthority("SCOPE_research", "SCOPE_review")
                     .requestMatchers("/v1/ops/**", "/actuator/prometheus").hasAuthority("SCOPE_ops")
                     .requestMatchers("/v2/**", "/v1/flows/**").hasAuthority("SCOPE_research")
                     .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()

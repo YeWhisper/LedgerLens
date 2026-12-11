@@ -1,5 +1,6 @@
 package cn.ledgerlens;
 
+import cn.ledgerlens.observability.FailureLog;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
@@ -21,7 +22,7 @@ import java.util.function.Supplier;
  */
 @Component
 public class RunObservation {
-    private static final Logger log = LoggerFactory.getLogger("ledgerlens.audit");
+    private static final Logger LOG = LoggerFactory.getLogger("ledgerlens.audit");
     private final Tracer tracer;
     private final MeterRegistry meters;
     private final List<Provider> sinks;
@@ -34,31 +35,43 @@ public class RunObservation {
 
     public Parent current() {
         Span span = tracer.currentSpan();
-        if (span == null)
+        if (span == null) {
             return new Parent(null, null, null);
+        }
         var c = span.context();
         return new Parent(c.traceId(), c.spanId(), c.sampled());
     }
 
     public <T> T trace(Parent parent, UUID run, String phase, Supplier<T> fn) {
         var builder = tracer.spanBuilder().name("ledgerlens." + phase);
-        if (parent != null && parent.traceId() != null && parent.spanId() != null)
+        if (parent != null && parent.traceId() != null && parent.spanId() != null) {
             builder.setParent(
                 tracer.traceContextBuilder().traceId(parent.traceId()).spanId(parent.spanId()).sampled(parent.sampled())
                     .build());
+        }
         Span span = builder.tag("ledgerlens.run", run.toString()).start();
         long start = System.nanoTime();
         String outcome = "ok";
-        try (var scope = tracer.withSpan(span); var runContext = MDC.putCloseable("runId", run.toString())) {
-            return fn.get();
-        } catch (RuntimeException ex) {
-            outcome = "error";
-            span.tag("error.type", ex.getClass().getSimpleName());
-            throw ex;
+        String previousRun = MDC.get("runId");
+        try (var scope = tracer.withSpan(span); var trace = FailureLog.bind(span.context().traceId())) {
+            MDC.put("runId", run.toString());
+            try {
+                return fn.get();
+            } catch (RuntimeException | Error failure) {
+                outcome = "error";
+                span.tag("error.type", failure.getClass().getSimpleName());
+                throw failure;
+            } finally {
+                record(new Phase("execution", phase, System.nanoTime() - start, run, outcome));
+                LOG.atInfo().addKeyValue("spanId", span.context().spanId()).addKeyValue("runId", run)
+                    .addKeyValue("outcome", outcome).log("Completed {} traceId={}", phase, span.context().traceId());
+            }
         } finally {
-            record(new Phase("execution", phase, System.nanoTime() - start, run, outcome));
-            log.atInfo().addKeyValue("traceId", span.context().traceId()).addKeyValue("spanId", span.context().spanId())
-                .addKeyValue("runId", run).addKeyValue("outcome", outcome).log("Completed " + phase);
+            if (previousRun == null) {
+                MDC.remove("runId");
+            } else {
+                MDC.put("runId", previousRun);
+            }
             span.end();
         }
     }
@@ -66,12 +79,13 @@ public class RunObservation {
     void record(Phase p) {
         meters.timer("ledgerlens.phase", "layer", p.layer(), "action", p.action(), "outcome", p.outcome())
             .record(p.nanos(), TimeUnit.NANOSECONDS);
-        for (var sink : sinks)
+        for (var sink : sinks) {
             try {
                 sink.record(p);
             } catch (RuntimeException ex) {
-                log.warn("Observation extension failed ({})", ex.getClass().getSimpleName());
+                FailureLog.warn(RunObservation.class, ex, "Observation extension failed");
             }
+        }
     }
 
     /**

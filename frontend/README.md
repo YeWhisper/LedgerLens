@@ -4,7 +4,7 @@
 
 ## 本机使用
 
-准备 Node.js 22.12 或更高的受支持版本。在 PowerShell 中执行以下命令，Vite 默认把 API 请求转给本机 8217 端口。
+准备 Node.js 22.12 或更高的受支持版本。在 PowerShell 中执行以下命令，Vite 默认把 API 请求转给本机 8080 端口。
 
 ~~~powershell
 cd D:\java\code\LedgerLens\frontend
@@ -12,14 +12,9 @@ npm ci
 npm run dev
 ~~~
 
-打开 `http://127.0.0.1:5173/workbench/`。机构用户可使用 OIDC 登录，也可输入后端签发的访问令牌。本机演示可以在另一个 PowerShell 7 窗口执行以下命令，启动器会用一次性票据打开已登录的 Vue 页面。需要后端的本机部署依赖。
+先运行 IDEA 配置 **LedgerLens 本地**，再打开 `http://127.0.0.1:5173/workbench/`。研究员输入 `analyst` 和后端首次启动时生成的 `~/.ledgerlens/accounts/analyst.password` 中的密码。复核员和运营员分别使用 `reviewer`、`operator` 及各自的初始密码。登录后页面根据 `GET /v1/session` 返回的权限显示导航。
 
-~~~powershell
-cd D:\java\code\LedgerLens
-.\scripts\start-product.ps1 -Role analyst -Vue
-~~~
-
-将 `analyst` 替换成 `reviewer` 可进入复核员工作台，`operator` 可进入配置运营。不同身份可分别使用独立标签页。例如后端改用 8218 端口时，在启动 Vite 前设置 `$env:LEDGER_BACKEND_ORIGIN='http://127.0.0.1:8218'`，启动器相应传入 `-Port 8218`。
+可用不同标签页登录不同账号。后端如果改用 8218 端口，在启动 Vite 前设置 `$env:LEDGER_BACKEND_ORIGIN='http://127.0.0.1:8218'`。
 
 ## 跟着一份估值表读代码
 
@@ -32,13 +27,13 @@ cd D:\java\code\LedgerLens
 
 | 目录 | 职责 |
 | --- | --- |
-| `src/session`、`src/shared` | 机构登录、一次性票据、请求鉴权和错误处理 |
+| `src/session`、`src/shared` | 账号密码登录、机构登录、请求鉴权和错误处理 |
 | `src/review` | CSV 导入、报告列表、持仓明细、报告和工具审批 |
 | `src/assistant` | 会话历史、文档上传、增量答复和任务进度 |
 | `src/operations` | 资产草稿、意图树、版本预演、灰度、回滚和发布历史 |
 
 ## 构建与部署
 
-`npm ci` 按锁文件还原依赖，`npm run build` 由 Vite 输出 `dist/`。将产物挂载到浏览器访问的同源路径 `/workbench/`。导航使用 URL 片段。将 `/v1/`、`/v2/`、`/review/config` 与 `/review/exchange` 转发到 Spring Boot，事件流路径 `/v2/runs/{id}/events` 需关闭反向代理响应缓冲并允许长连接。
+`npm ci` 按锁文件还原依赖，`npm run build` 由 Vite 输出 `dist/`。将产物挂载到浏览器访问的同源路径 `/workbench/`。导航使用 URL 片段。将 `/v1/`、`/v2/` 与 `/review/config` 转发到 Spring Boot，事件流路径 `/v2/runs/{id}/events` 需关闭反向代理响应缓冲并允许长连接。
 
 机构 OIDC 客户端需要登记完整回调地址 `https://工作台域名/workbench/`。访问令牌按标签页保存，模型密钥由 Java 服务读取。开发服务器的代理配置见 [vite.config.js](vite.config.js)。

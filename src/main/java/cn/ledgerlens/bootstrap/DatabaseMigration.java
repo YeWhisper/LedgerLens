@@ -29,26 +29,37 @@ public final class DatabaseMigration {
         try (var connection = DriverManager.getConnection(url, owner, password);
             var sql = connection.createStatement()) {
             connection.setAutoCommit(false);
-            sql.execute("GRANT USAGE ON SCHEMA public TO " + grantee);
-            sql.execute("GRANT SELECT,INSERT ON public.snapshot,public.run_event,public.research_run TO " + grantee);
-            sql.execute(
-                "GRANT UPDATE(status,attempts,available_at,lease_until,result) ON public.research_run TO " + grantee);
-            sql.execute("GRANT USAGE ON SEQUENCE public.run_event_seq_seq TO " + grantee);
-            sql.execute(
-                "GRANT SELECT,INSERT,UPDATE ON gw_run, flow_instance,flow_step,flow_checkpoint,flow_todo,ops_asset," + "intel_turn,intel_summary,intel_profile,intel_memory,hitl_request,document_archive TO " + grantee);
-            sql.execute(
-                "GRANT SELECT,INSERT ON gw_thread,gw_event,gw_document,gw_mount,flow_event,ops_version,ops_release TO " + grantee);
-            sql.execute("GRANT USAGE ON SEQUENCE gw_event_seq_seq,flow_event_seq_seq,intel_turn_seq_seq TO " + grantee);
-            sql.execute(
-                "GRANT SELECT,INSERT,UPDATE,DELETE ON public.agent_state,public.sandbox_session,public.sandbox_file TO " + grantee);
-            connection.commit();
+            try {
+                sql.execute("GRANT USAGE ON SCHEMA public TO " + grantee);
+                sql.execute("GRANT SELECT, INSERT, UPDATE(failures,locked_until) ON public.workbench_account TO " + grantee);
+                sql.execute("GRANT SELECT,INSERT ON public.snapshot,public.run_event,public.research_run TO " + grantee);
+                sql.execute(
+                    "GRANT UPDATE(status,attempts,available_at,lease_until,result) ON public.research_run TO " + grantee);
+                sql.execute("GRANT USAGE ON SEQUENCE public.run_event_seq_seq TO " + grantee);
+                sql.execute(
+                    "GRANT SELECT,INSERT,UPDATE ON gw_run, flow_instance,flow_step,flow_checkpoint,flow_todo,ops_asset," + "intel_turn,intel_summary,intel_profile,intel_memory,hitl_request,document_archive TO " + grantee);
+                sql.execute(
+                    "GRANT SELECT,INSERT ON gw_thread,gw_event,gw_document,gw_mount,flow_event,ops_version,ops_release TO " + grantee);
+                sql.execute("GRANT USAGE ON SEQUENCE gw_event_seq_seq,flow_event_seq_seq,intel_turn_seq_seq TO " + grantee);
+                sql.execute(
+                    "GRANT SELECT,INSERT,UPDATE,DELETE ON public.agent_state,public.sandbox_session,public.sandbox_file TO " + grantee);
+                connection.commit();
+            } catch (java.sql.SQLException | RuntimeException | Error failure) {
+                try {
+                    connection.rollback();
+                } catch (java.sql.SQLException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+                throw failure;
+            }
         }
     }
 
     private static String required(String name) {
         String value = System.getenv(name);
-        if (value == null || value.isBlank())
+        if (value == null || value.isBlank()) {
             throw new IllegalArgumentException("Missing " + name);
+        }
         return value;
     }
 }

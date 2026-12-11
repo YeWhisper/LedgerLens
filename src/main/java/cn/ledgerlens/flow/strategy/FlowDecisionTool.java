@@ -20,6 +20,7 @@ public final class FlowDecisionTool implements AgentTool {
     private static final ObjectMapper JSON = new ObjectMapper();
     private final List<String> choices;
     private final boolean allowDone;
+    private final Object decisionLock = new Object();
     private Reply decision;
 
     private FlowDecisionTool(List<String> choices, boolean allowDone) {
@@ -52,8 +53,9 @@ public final class FlowDecisionTool implements AgentTool {
         properties.put("text", Map.of("type", "string", "minLength", 1, "maxLength", 8000));
         properties.put("done",
             allowDone ? Map.of("type", "boolean") : Map.of("type", "boolean", "enum", List.of(false)));
-        if (!choices.isEmpty())
+        if (!choices.isEmpty()) {
             properties.put("next", Map.of("type", "string", "enum", choices));
+        }
         return Map.of("type", "object", "properties", properties, "required",
             allowDone ? List.of("text", "done") : List.of("text", "done", "next"), "additionalProperties", false);
     }
@@ -68,40 +70,50 @@ public final class FlowDecisionTool implements AgentTool {
         return Mono.fromSupplier(() -> recordDecision(param.getInput()));
     }
 
-    synchronized ToolResultBlock recordDecision(Map<String, Object> input) {
-        if (!(input.get("text") instanceof String text) || text.isBlank() || text.length() > 8000 || !(input.get(
-            "done") instanceof Boolean done) || (done && !allowDone))
-            return ToolResultBlock.error("INVALID_FLOW_DECISION");
-        Object next = input.get("next");
-        if (next != null && (!(next instanceof String) || !choices.contains(
-            next)) || !done && !choices.isEmpty() && next == null)
-            return ToolResultBlock.error("INVALID_FLOW_DESTINATION");
-        var value = new Reply(text, done ? null : (String)next, done);
-        if (decision != null && !decision.equals(value))
-            return ToolResultBlock.error("FLOW_DECISION_ALREADY_SET");
-        decision = value;
-        try {
-            return ToolResultBlock.text(JSON.writeValueAsString(decision));
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException(e);
+    ToolResultBlock recordDecision(Map<String, Object> input) {
+        synchronized (decisionLock) {
+            if (!(input.get("text") instanceof String text) || text.isBlank() || text.length() > 8000 || !(input.get(
+                "done") instanceof Boolean done) || (done && !allowDone)) {
+                return ToolResultBlock.error("INVALID_FLOW_DECISION");
+            }
+            Object next = input.get("next");
+            if (next != null && (!(next instanceof String) || !choices.contains(
+                next)) || !done && !choices.isEmpty() && next == null) {
+                return ToolResultBlock.error("INVALID_FLOW_DESTINATION");
+            }
+            var value = new Reply(text, done ? null : (String) next, done);
+            if (decision != null && !decision.equals(value)) {
+                return ToolResultBlock.error("FLOW_DECISION_ALREADY_SET");
+            }
+            decision = value;
+            try {
+                return ToolResultBlock.text(JSON.writeValueAsString(decision));
+            } catch (JsonProcessingException e) {
+                throw new IllegalStateException(e);
+            }
         }
     }
 
     /** 模型忽略委派工具时本次节点失败，可重试，不固化空的路由决定。 */
-    public synchronized Reply reply(String recordedToolResult) {
-        // SDK 会话结果可能已提交而流程 checkpoint 尚未提交。重试只从此工具的持久化证据恢复委派决定。
-        if (decision == null && recordedToolResult != null && !recordedToolResult.isBlank()) {
-            try {
-                var r = JSON.readValue(recordedToolResult, Reply.class);
-                var args = new HashMap<String, Object>();
-                args.put("text", r.text());
-                args.put("done", r.done());
-                args.put("next", r.next());
-                recordDecision(args);
-            } catch (JsonProcessingException ignored) { /* 非本工具的结构化证据不能决定路由。 */ }
+    public Reply reply(String recordedToolResult) {
+        synchronized (decisionLock) {
+            // SDK 会话结果可能已提交而流程 checkpoint 尚未提交。重试只从此工具的持久化证据恢复委派决定。
+            if (decision == null && recordedToolResult != null && !recordedToolResult.isBlank()) {
+                try {
+                    var r = JSON.readValue(recordedToolResult, Reply.class);
+                    var args = new HashMap<String, Object>();
+                    args.put("text", r.text());
+                    args.put("done", r.done());
+                    args.put("next", r.next());
+                    recordDecision(args);
+                } catch (JsonProcessingException failure) {
+                    throw new IllegalStateException("FLOW_DECISION_REQUIRED", failure);
+                }
+            }
+            if (decision == null) {
+                throw new IllegalStateException("FLOW_DECISION_REQUIRED");
+            }
+            return decision;
         }
-        if (decision == null)
-            throw new IllegalStateException("FLOW_DECISION_REQUIRED");
-        return decision;
     }
 }

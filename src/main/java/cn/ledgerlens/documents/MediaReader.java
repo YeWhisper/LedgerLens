@@ -39,14 +39,17 @@ class MediaReader {
 
     String extract(String mime, byte[] data) throws IOException {
         if (!Set.of("image/png", "image/jpeg", "image/webp", "video/mp4", "audio/wav", "audio/x-wav", "audio/mpeg",
-            "audio/mp4").contains(mime))
+            "audio/mp4").contains(mime)) {
             throw Problem.bad("UNSUPPORTED_MEDIA");
+        }
         boolean speech = mime.startsWith("audio/");
-        if (origin.isBlank() || key.isBlank() || (speech ? audio : vision).isBlank())
+        if (origin.isBlank() || key.isBlank() || (speech ? audio : vision).isBlank()) {
             throw new Problem(HttpStatus.SERVICE_UNAVAILABLE, "MEDIA_PROVIDER_NOT_CONFIGURED");
+        }
         var endpoint = URI.create(origin);
-        if (!"https".equals(endpoint.getScheme()) || endpoint.getHost() == null || endpoint.getUserInfo() != null)
+        if (!"https".equals(endpoint.getScheme()) || endpoint.getHost() == null || endpoint.getUserInfo() != null) {
             throw new IllegalStateException("MEDIA_ORIGIN requires HTTPS");
+        }
         var request = HttpRequest.newBuilder().header("Authorization", "Bearer " + key).timeout(Duration.ofSeconds(45));
         if (speech) {
             String boundary = "ledger" + UUID.randomUUID().toString().replace("-", "");
@@ -73,21 +76,24 @@ class MediaReader {
         try {
             var response = http.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
             try (var input = response.body()) {
-                if (response.statusCode() / 100 != 2)
+                if (response.statusCode() / 100 != 2) {
                     throw new Problem(HttpStatus.BAD_GATEWAY, "MEDIA_PROVIDER_FAILED");
+                }
                 byte[] body = input.readNBytes(1024 * 1024 + 1);
-                if (body.length > 1024 * 1024)
+                if (body.length > 1024 * 1024) {
                     throw Problem.bad("TRANSCRIPT_TOO_LARGE");
+                }
                 String value = json.readTree(body).at(speech ? "/text" : "/choices/0/message/content").asText("");
-                if (value.isBlank())
+                if (value.isBlank()) {
                     throw new Problem(HttpStatus.BAD_GATEWAY, "EMPTY_MEDIA_RESPONSE");
+                }
                 return value;
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException(e);
         } catch (IOException e) {
-            throw new Problem(HttpStatus.BAD_GATEWAY, "MEDIA_UNAVAILABLE");
+            throw new Problem(HttpStatus.BAD_GATEWAY, "MEDIA_UNAVAILABLE", e);
         }
     }
 }

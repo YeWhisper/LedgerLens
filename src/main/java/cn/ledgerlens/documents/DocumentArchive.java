@@ -1,5 +1,6 @@
 package cn.ledgerlens.documents;
 
+import cn.ledgerlens.observability.FailureLog;
 import cn.ledgerlens.security.Identity;
 import cn.ledgerlens.security.TrustedEndpoint;
 import cn.ledgerlens.shared.Problem;
@@ -8,8 +9,6 @@ import com.aliyun.oss.common.auth.EnvironmentVariableCredentialsProvider;
 import com.aliyun.oss.common.comm.SignVersion;
 import com.aliyun.oss.model.ObjectMetadata;
 import jakarta.annotation.PreDestroy;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -38,7 +37,6 @@ import java.util.UUID;
  */
 @RestController
 class DocumentArchive {
-    private static final Logger LOG = LoggerFactory.getLogger(DocumentArchive.class);
     private final JdbcTemplate db;
     private final OSS oss;
     private final String bucket;
@@ -53,8 +51,9 @@ class DocumentArchive {
             return;
         }
         TrustedEndpoint.requireHttps(URI.create(endpoint));
-        if (bucket.isBlank() || region.isBlank())
+        if (bucket.isBlank() || region.isBlank()) {
             throw new IllegalArgumentException("OSS region and bucket required");
+        }
         var config = new ClientBuilderConfiguration();
         config.setSignatureVersion(SignVersion.V4);
         config.setSupportCname(cname);
@@ -66,8 +65,9 @@ class DocumentArchive {
     }
 
     void enqueue(UUID id, byte[] bytes) {
-        if (oss != null)
+        if (oss != null) {
             db.update("insert into document_archive(document_id,bytes,state) values(?,?,'PENDING')", id, bytes);
+        }
     }
 
     private String key(UUID id) {
@@ -76,16 +76,18 @@ class DocumentArchive {
 
     @Scheduled(fixedDelay = 2000)
     void publish() {
-        if (oss == null)
+        if (oss == null) {
             return;
+        }
         var rows = db.query("""
             with next as (select document_id from document_archive where state<>'STORED' and available_at<=now()
               order by available_at limit 1 for update skip locked)
             update document_archive a set state='UPLOADING',attempt=attempt+1,available_at=now()+interval '45 seconds'
             from next where a.document_id=next.document_id returning a.document_id,a.bytes,a.attempt
             """, (rs, n) -> new Copy(rs.getObject(1, UUID.class), rs.getBytes(2), rs.getInt(3)));
-        if (rows.isEmpty())
+        if (rows.isEmpty()) {
             return;
+        }
         var row = rows.get(0);
         try {
             var metadata = new ObjectMetadata();
@@ -96,10 +98,10 @@ class DocumentArchive {
                 "update document_archive set state='STORED',bytes=null where document_id=? and attempt=? and state='UPLOADING'",
                 row.id(), row.attempt());
         } catch (RuntimeException e) {
+            FailureLog.warn(DocumentArchive.class, e, "Document archive will retry {}", row.id());
             db.update(
                 "update document_archive set state='PENDING',available_at=now()+(? * interval '1 second') where document_id=? and attempt=?",
                 Math.min(300, 5L * row.attempt()), row.id(), row.attempt());
-            LOG.warn("Document archive will retry {} ({})", row.id(), e.getClass().getSimpleName());
         }
     }
 
@@ -109,26 +111,30 @@ class DocumentArchive {
         var rows = db.query(
             "select a.state,d.digest from document_archive a join gw_document d on d.id=a.document_id where d.id=? and d.tenant=? and d.owner_id=?",
             (rs, n) -> List.of(rs.getString(1), rs.getString(2)), id, who.tenant(), who.user());
-        if (rows.isEmpty() || oss == null)
+        if (rows.isEmpty() || oss == null) {
             throw Problem.missing();
-        if (!"STORED".equals(rows.get(0).get(0)))
+        }
+        if (!"STORED".equals(rows.get(0).get(0))) {
             throw Problem.conflict("ARCHIVE_PENDING");
+        }
         try (var object = oss.getObject(bucket, key(id)); var stream = object.getObjectContent()) {
             byte[] bytes = stream.readNBytes(12 * 1024 * 1024 + 1);
             if (bytes.length > 12 * 1024 * 1024 || !HexFormat.of()
-                .formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)).equals(rows.get(0).get(1)))
+                .formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)).equals(rows.get(0).get(1))) {
                 throw new IOException("Invalid archive");
+            }
             return ResponseEntity.ok().header("Content-Disposition", "attachment").cacheControl(CacheControl.noStore())
                 .body(bytes);
         } catch (OSSException | ClientException | IOException e) {
-            throw new Problem(HttpStatus.BAD_GATEWAY, "ARCHIVE_UNAVAILABLE");
+            throw new Problem(HttpStatus.BAD_GATEWAY, "ARCHIVE_UNAVAILABLE", e);
         }
     }
 
     @PreDestroy
     void close() {
-        if (oss != null)
+        if (oss != null) {
             oss.shutdown();
+        }
     }
 
     /**

@@ -1,5 +1,6 @@
 package cn.ledgerlens.intelligence.connector;
 
+import cn.ledgerlens.observability.FailureLog;
 import cn.ledgerlens.intelligence.Data;
 import cn.ledgerlens.intelligence.IntelligenceService;
 
@@ -32,8 +33,9 @@ public class UserEntitlements {
         @Value("${ledger.access.connection:}") String connection,
         @Value("${ledger.access.path:/authorize}") String path,
         @Value("${ledger.access.failure:CLOSED}") String failure) {
-        if (!Set.of("OPEN", "CLOSED").contains(failure))
+        if (!Set.of("OPEN", "CLOSED").contains(failure)) {
             throw new IllegalArgumentException("Invalid entitlement fallback");
+        }
         this.trusted = trusted;
         this.meters = meters;
         this.connection = connection;
@@ -42,8 +44,9 @@ public class UserEntitlements {
     }
 
     public void check(String tenant, String user, Set<String> scopes, String agent) {
-        if (connection.isBlank())
+        if (connection.isBlank()) {
             return;
+        }
         var caller = new IntelligenceService.Caller(tenant, user, scopes, "gateway");
         var key = new Key(caller, agent);
         long now = System.nanoTime();
@@ -53,8 +56,9 @@ public class UserEntitlements {
         }
         if (found != null && now - found.at() < TimeUnit.SECONDS.toNanos(2)) {
             count("cache");
-            if (!found.allowed())
+            if (!found.allowed()) {
                 throw Data.denied();
+            }
             return;
         }
         boolean allowed;
@@ -62,26 +66,33 @@ public class UserEntitlements {
             var answer =
                 trusted.send(connection, path, caller, "POST", Map.of("agent", agent), Map.of(), Duration.ofSeconds(2))
                     .json().get("allowed");
-            if (answer == null || !answer.isBoolean())
+            if (answer == null || !answer.isBoolean()) {
                 throw Data.denied();
+            }
             allowed = answer.asBoolean();
         } catch (ResponseStatusException e) {
             String reason = Objects.toString(e.getReason(), "");
             boolean outage = reason.equals("CONNECTOR_UNAVAILABLE") || reason.matches("CONNECTOR_HTTP_5[0-9][0-9]");
             // 仅在授权服务故障且调用人只有 research 权限时允许降级，明确拒绝的请求仍须拒绝。
-            if (!outage || !open || !Set.of("research").equals(scopes))
+            if (!outage || !open || !Set.of("research").equals(scopes)) {
                 throw e;
+            }
+            FailureLog.warn(UserEntitlements.class, e, "Entitlement service unavailable, using configured read-only fallback");
             count("open_on_outage");
             return;
         }
         synchronized (cache) {
             cache.put(key, new Entry(now, allowed));
-            if (cache.size() > 1024)
-                cache.remove(cache.keySet().iterator().next());
+            if (cache.size() > 1024) {
+                var eldest = cache.keySet().iterator();
+                eldest.next();
+                eldest.remove();
+            }
         }
         count(allowed ? "allow" : "deny");
-        if (!allowed)
+        if (!allowed) {
             throw Data.denied();
+        }
     }
 
     private void count(String value) {

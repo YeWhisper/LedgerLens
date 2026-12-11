@@ -15,6 +15,11 @@
     <section class="login" id="login">
       <h1>持仓复核工作台</h1>
       <p>导入组合估值，核对集中度超限的持仓，并把检查结果交给另一位同事复核。</p>
+      <form id="password-login" hidden>
+        <label>账号<input name="username" autocomplete="username" maxlength="120" required></label>
+        <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+        <button class="primary" type="submit">登录</button>
+      </form>
       <div id="login-options"></div><p id="login-error" role="alert"></p>
     </section>
     <section id="workspace" hidden>

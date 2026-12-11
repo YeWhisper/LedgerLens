@@ -38,8 +38,9 @@ public class HITLStore {
 
     public Gate check(Caller actor, IntelligenceService.Attempt attempt, UUID thread, String tool, String hash,
         Map<String, Object> args) {
-        if (attempt == null || thread == null)
+        if (attempt == null || thread == null) {
             throw Data.bad("HITL_RUN_REQUIRED");
+        }
         UUID run = attempt.run();
         return tx.execute(t -> {
             // 先锁流程再锁网关，同暂停、恢复和事件投递使用一致的顺序。
@@ -50,8 +51,9 @@ public class HITLStore {
                     FOR UPDATE OF f
                     """, (rs, n) -> rs.getString(1), run, actor.tenant(), actor.user(), thread, attempt.epoch(),
                 attempt.number());
-            if (!state.equals(List.of("RUNNING")))
+            if (!state.equals(List.of("RUNNING"))) {
                 throw new PausedSignal();
+            }
             db.update("""
                 INSERT INTO hitl_request(id,run_id,tenant,subject,thread_id,tool_name,args_hash,arguments)
                 VALUES(?,?,?,?,?,?,?,?::jsonb) ON CONFLICT (run_id,tool_name,args_hash) DO NOTHING
@@ -70,8 +72,9 @@ public class HITLStore {
                 int claimed = db.update("""
                     UPDATE hitl_request SET status='EXECUTING' WHERE id=? AND status='APPROVED' AND expires_at>now()
                     """, gate.id());
-                if (claimed == 1)
+                if (claimed == 1) {
                     return new Gate(gate.id(), "GRANTED", null);
+                }
                 db.update("UPDATE hitl_request SET status='EXPIRED' WHERE id=? AND status='APPROVED'", gate.id());
                 return new Gate(gate.id(), "EXPIRED", null);
             }
@@ -96,21 +99,25 @@ public class HITLStore {
     }
 
     public void decide(Caller actor, UUID run, UUID id, boolean approved, String reason) {
-        if (!actor.scopes().contains("review"))
+        if (!actor.scopes().contains("review")) {
             throw Data.denied();
-        if (reason == null || reason.isBlank() || reason.length() > 300)
+        }
+        if (reason == null || reason.isBlank() || reason.length() > 300) {
             throw Data.bad("HITL_REASON");
+        }
         tx.executeWithoutResult(t -> {
             String owner = lockOwner(run, actor.tenant(), id);
-            if (actor.user().equals(owner))
+            if (actor.user().equals(owner)) {
                 throw Data.denied();
+            }
             var status = approved ? "APPROVED" : "REJECTED";
             int changed = db.update("""
                 UPDATE hitl_request SET status=?,reason=?,decided_by=?,decided_at=now()
                 WHERE id=? AND status='PENDING' AND expires_at>now()
                 """, status, reason, actor.user(), id);
-            if (changed == 0)
+            if (changed == 0) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "HITL_NOT_PENDING");
+            }
             event(run, "approval_decided", id, status);
             flows.resume(run, actor.tenant(), owner);
         });
@@ -121,7 +128,7 @@ public class HITLStore {
         var expired = db.query(
             "SELECT run_id,tenant,id FROM hitl_request WHERE status='PENDING' AND expires_at<=now() ORDER BY expires_at LIMIT 32",
             (rs, n) -> new Expiry(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, UUID.class)));
-        for (var row : expired)
+        for (var row : expired) {
             tx.executeWithoutResult(t -> {
                 String owner = lockOwner(row.run(), row.tenant(), row.id());
                 if (db.update(
@@ -131,6 +138,7 @@ public class HITLStore {
                     flows.resume(row.run(), row.tenant(), owner);
                 }
             });
+        }
     }
 
     private String lockOwner(UUID run, String tenant, UUID id) {

@@ -82,7 +82,7 @@ public final class Domain {
             try {
                 Currency.getInstance(currency);
             } catch (IllegalArgumentException e) {
-                throw Problem.bad("UNKNOWN_CURRENCY");
+                throw Problem.bad("UNKNOWN_CURRENCY", e);
             }
             if (positions.stream().map(Position::instrument).distinct().count() != positions.size()) {
                 throw Problem.bad("DUPLICATE_INSTRUMENT");
@@ -100,8 +100,9 @@ public final class Domain {
         }
 
         public void validateContext() {
-            if ((snapshotId == null) == (previousRunId == null))
+            if ((snapshotId == null) == (previousRunId == null)) {
                 throw Problem.bad("CHOOSE_ONE_CONTEXT");
+            }
         }
     }
 

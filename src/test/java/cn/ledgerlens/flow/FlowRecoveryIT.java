@@ -86,7 +86,8 @@ class FlowRecoveryIT {
     @Test void pausedInFlightResultCannotOverwriteResumedPlan() throws Exception {
         var entered=new CountDownLatch(1);
         var release=new CountDownLatch(1);
-        var pool=Executors.newSingleThreadExecutor();
+        var pool=new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(1), new ThreadPoolExecutor.AbortPolicy());
         try {
             var running=pool.submit(()->engine.execute(ctx,seq(),c->{
                 if(c.node().id().equals("report")){

@@ -57,8 +57,9 @@ public final class FlowTypes {
     public record Context(UUID runId, String tenant, String user, String question) {
         public Context {
             Objects.requireNonNull(runId);
-            if (tenant == null || tenant.isBlank() || user == null || user.isBlank() || question == null || question.isBlank())
+            if (tenant == null || tenant.isBlank() || user == null || user.isBlank() || question == null || question.isBlank()) {
                 throw new IllegalArgumentException("Invalid flow context");
+            }
         }
     }
 
@@ -68,11 +69,13 @@ public final class FlowTypes {
     public record Node(String id, String agent, String task, List<String> dependsOn) {
         public Node {
             if (id == null || !NAME.matcher(id).matches() || agent == null || !NAME.matcher(agent)
-                .matches() || task == null || task.isBlank() || task.length() > 4000)
+                .matches() || task == null || task.isBlank() || task.length() > 4000) {
                 throw new IllegalArgumentException("Invalid workflow node");
+            }
             dependsOn = dependsOn == null ? List.of() : List.copyOf(dependsOn);
-            if (new HashSet<>(dependsOn).size() != dependsOn.size())
+            if (new HashSet<>(dependsOn).size() != dependsOn.size()) {
                 throw new IllegalArgumentException("Duplicate dependency");
+            }
         }
     }
 
@@ -83,33 +86,45 @@ public final class FlowTypes {
         public Plan {
             Objects.requireNonNull(strategy);
             nodes = List.copyOf(nodes);
-            if (nodes.isEmpty() || nodes.size() > 32 || rounds < 1 || rounds > 12)
+            if (nodes.isEmpty() || nodes.size() > 32 || rounds < 1 || rounds > 12) {
                 throw new IllegalArgumentException("Workflow limits exceeded");
-            if (strategy == Strategy.ONE_AGENT && nodes.size() != 1)
+            }
+            if (strategy == Strategy.ONE_AGENT && nodes.size() != 1) {
                 throw new IllegalArgumentException("ONE_AGENT needs exactly one node");
-            if ((strategy == Strategy.ROUTING || strategy == Strategy.SUPERVISOR) && nodes.size() < 2)
+            }
+            if ((strategy == Strategy.ROUTING || strategy == Strategy.SUPERVISOR) && nodes.size() < 2) {
                 throw new IllegalArgumentException("A decision maker and a worker are required");
-            if (strategy == Strategy.DEBATE && nodes.size() < 3)
+            }
+            if (strategy == Strategy.DEBATE && nodes.size() < 3) {
                 throw new IllegalArgumentException("Two debaters and a judge are required");
+            }
             if (!Set.of(Strategy.LOOP, Strategy.MSG_HUB, Strategy.DEBATE, Strategy.SUPERVISOR)
-                .contains(strategy) && rounds != 1)
+                .contains(strategy) && rounds != 1) {
                 throw new IllegalArgumentException("This strategy accepts one round");
+            }
             Map<String, Node> remaining = new LinkedHashMap<>();
             for (Node n : nodes) {
-                if (remaining.put(n.id(), n) != null)
+                if (remaining.put(n.id(), n) != null) {
                     throw new IllegalArgumentException("Duplicate node id: " + n.id());
-                if (strategy != Strategy.GRAPH && !n.dependsOn().isEmpty())
+                }
+                if (strategy != Strategy.GRAPH && !n.dependsOn().isEmpty()) {
                     throw new IllegalArgumentException("dependsOn requires GRAPH");
+                }
             }
             // 一次 Kahn 消元同时识别循环和不存在的依赖；拒绝的图不会占用数据库租约。
             Set<String> done = new HashSet<>();
             while (!remaining.isEmpty()) {
-                List<Node> ready = remaining.values().stream().filter(n -> done.containsAll(n.dependsOn())).toList();
-                if (ready.isEmpty())
+                int before = remaining.size();
+                var pending = remaining.values().iterator();
+                while (pending.hasNext()) {
+                    Node node = pending.next();
+                    if (done.containsAll(node.dependsOn())) {
+                        done.add(node.id());
+                        pending.remove();
+                    }
+                }
+                if (remaining.size() == before) {
                     throw new IllegalArgumentException("Missing dependency or cycle");
-                for (Node n : ready) {
-                    remaining.remove(n.id());
-                    done.add(n.id());
                 }
             }
         }
@@ -127,10 +142,12 @@ public final class FlowTypes {
      */
     public record Reply(String text, String next, boolean done) {
         public Reply {
-            if (text == null || text.length() > 32768)
+            if (text == null || text.length() > 32768) {
                 throw new IllegalArgumentException("Invalid node output");
-            if (next != null && !next.isBlank() && !NAME.matcher(next).matches())
+            }
+            if (next != null && !next.isBlank() && !NAME.matcher(next).matches()) {
                 throw new IllegalArgumentException("Invalid selected node");
+            }
         }
     }
 

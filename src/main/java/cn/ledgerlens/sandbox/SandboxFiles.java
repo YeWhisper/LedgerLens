@@ -31,11 +31,12 @@ public class SandboxFiles {
     }
 
     static void name(String n) {
-        if (n == null || !n.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,46}\\.(json|txt|csv)"))
+        if (n == null || !n.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,46}\\.(json|txt|csv)")) {
             throw Problem.bad("SANDBOX_FILE_NAME");
+        }
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public Map<String, String> sync(Identity who, UUID thread, String file, byte[] content) {
         threads.requireOwner(who, thread);
         db.query("select pg_advisory_xact_lock(hashtextextended(?,47))", rs -> {
@@ -45,12 +46,14 @@ public class SandboxFiles {
         db.update("update sandbox_session set updated_at=now() where thread_id=?", thread);
         if (db.queryForObject(
             "select count(*) from sandbox_session where tenant=? and updated_at>now()-interval '15 minutes'",
-            Integer.class, who.tenant()) > 16)
+            Integer.class, who.tenant()) > 16) {
             throw new Problem(HttpStatus.TOO_MANY_REQUESTS, "SANDBOX_SESSION_LIMIT");
+        }
         if (file != null) {
             name(file);
-            if (content == null || content.length > 24576)
+            if (content == null || content.length > 24576) {
                 throw Problem.bad("SANDBOX_FILE_SIZE");
+            }
             db.update(
                 "insert into sandbox_file(thread_id,name,content) values(?,?,?) on conflict(thread_id,name) do update set content=excluded.content",
                 thread, file, content);
@@ -59,8 +62,9 @@ public class SandboxFiles {
         db.query("select name,content from sandbox_file where thread_id=? order by name", rs -> {
             files.put(rs.getString(1), Base64.getEncoder().encodeToString(rs.getBytes(2)));
         }, thread);
-        if (files.size() > 8)
+        if (files.size() > 8) {
             throw Problem.bad("SANDBOX_FILE_LIMIT");
+        }
         return files;
     }
 

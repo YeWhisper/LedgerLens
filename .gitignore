@@ -2,5 +2,6 @@ target/
 .idea/
 *.iml
 .env
+/config/deepseek/application.yaml
 .demo/
 *.log

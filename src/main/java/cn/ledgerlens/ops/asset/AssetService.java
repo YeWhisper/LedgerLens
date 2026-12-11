@@ -29,7 +29,7 @@ import static org.springframework.http.HttpStatus.NOT_FOUND;
 public class AssetService {
     private static final RowMapper<Asset> ROW =
         (rs, n) -> new Asset(rs.getString("kind"), rs.getString("name"), rs.getString("source"), rs.getLong("revision"),
-            rs.getInt("latest"), (Integer)rs.getObject("stable"), (Integer)rs.getObject("candidate"),
+            rs.getInt("latest"), (Integer) rs.getObject("stable"), (Integer) rs.getObject("candidate"),
             rs.getInt("rollout"));
     private final JdbcTemplate db;
     private final AssetRegistry registry;
@@ -45,16 +45,18 @@ public class AssetService {
         this.json = json;
         Map<String, AssetProbe> byType = new HashMap<>();
         for (var probe : probes) {
-            if (byType.put(probe.type(), probe) != null)
+            if (byType.put(probe.type(), probe) != null) {
                 throw new IllegalStateException("Duplicate probe " + probe.type());
+            }
         }
         this.probes = Map.copyOf(byType);
     }
 
     private static void checkRevision(Asset row, long expected) {
         // 用编辑者看到的修订号识别过期草稿，避免后保存的人覆盖刚发布的配置。
-        if (row.revision() != expected)
+        if (row.revision() != expected) {
             throw new ResponseStatusException(CONFLICT, "STALE_REVISION");
+        }
     }
 
     public List<Asset> list(String tenant) {
@@ -78,7 +80,7 @@ public class AssetService {
     public List<Release> history(String t, String k, String n) {
         return db.query(
             "SELECT * FROM ops_release WHERE tenant=? AND kind=? AND name=? ORDER BY revision DESC LIMIT 100",
-            (rs, i) -> new Release(rs.getLong("revision"), rs.getString("action"), (Integer)rs.getObject("version"),
+            (rs, i) -> new Release(rs.getLong("revision"), rs.getString("action"), (Integer) rs.getObject("version"),
                 rs.getInt("percent"), rs.getString("actor"), rs.getString("reason"),
                 rs.getTimestamp("created").toInstant()), t, k, n);
     }
@@ -89,7 +91,7 @@ public class AssetService {
             .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "VERSION_NOT_FOUND"));
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public Asset save(String tenant, String type, String key, String actor, Save cmd) {
         return write(tenant, type, key, "LOCAL", actor, cmd);
     }
@@ -99,8 +101,9 @@ public class AssetService {
         db.update("INSERT INTO ops_asset(tenant,kind,name,source) VALUES (?,?,?,?) ON CONFLICT DO NOTHING", tenant,
             type, key, source);
         Asset row = header(tenant, type, key, true);
-        if (!row.source().equals(source))
+        if (!row.source().equals(source)) {
             throw new ResponseStatusException(CONFLICT, "ASSET_MANAGED_BY_" + row.source());
+        }
         checkRevision(row, cmd.expectedRevision());
         int v = row.latest() + 1;
         db.update("INSERT INTO ops_version(tenant,kind,name,version,body,author) VALUES (?,?,?,?,?::jsonb,?)", tenant,
@@ -110,11 +113,12 @@ public class AssetService {
         return header(tenant, type, key, false);
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public Asset deploy(String tenant, String type, String key, String actor, Deploy cmd) {
         Asset row = header(tenant, type, key, true);
-        if (!"LOCAL".equals(row.source()))
+        if (!"LOCAL".equals(row.source())) {
             throw new ResponseStatusException(CONFLICT, "HUB_MANAGED");
+        }
         return change(tenant, row, actor, cmd);
     }
 
@@ -138,16 +142,18 @@ public class AssetService {
                 boolean prior = Boolean.TRUE.equals(db.queryForObject("""
                     SELECT EXISTS(SELECT 1 FROM ops_release WHERE tenant=? AND kind=? AND name=? AND version=? AND percent=100)
                     """, Boolean.class, t, k, n, v));
-                if (!prior)
+                if (!prior) {
                     throw new ResponseStatusException(CONFLICT, "VERSION_NEVER_FULLY_RELEASED");
+                }
                 requested = 100;
             }
             AssetRules.require(requested >= 1 && requested <= 100, "ROLLOUT_PERCENT");
-            if (requested == 100)
+            if (requested == 100) {
                 stable = v;
-            else {
-                if (stable == null || stable.equals(v))
+            } else {
+                if (stable == null || stable.equals(v)) {
                     throw new ResponseStatusException(CONFLICT, "CANARY_REQUIRES_DIFFERENT_BASELINE");
+                }
                 candidate = v;
                 pct = requested;
             }
@@ -184,9 +190,10 @@ public class AssetService {
         JsonNode draft = version(t, kind, n, v);
         AssetRules.validate(kind, n, draft);
         AssetProbe probe = probes.get(kind);
-        if (probe != null)
+        if (probe != null) {
             return new Trial(v, "runtime-preview",
                 registry.preview(t, kind, n, draft, () -> probe.preview(t, actor, n, draft, input)));
+        }
         if (kind.equals("GATEWAY")) {
             var result =
                 GatewayRules.evaluate(draft, input.path("subject").asText(actor), input.path("text").asText(""));
@@ -196,7 +203,7 @@ public class AssetService {
         return new Trial(v, "configuration-inspection", draft);
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void applyHub(String tenant, Map<String, JsonNode> manifest) {
         AssetRules.require(manifest.size() <= 256, "HUB_SIZE");
         db.query("SELECT pg_advisory_xact_lock(hashtextextended(?,71))", rs -> {
@@ -207,11 +214,13 @@ public class AssetService {
             var current =
                 db.query("SELECT * FROM ops_asset WHERE tenant=? AND kind='SKILL' AND name=? FOR UPDATE", ROW, tenant,
                     key).stream().findFirst();
-            if (current.isPresent() && !current.get().source().equals("HUB"))
+            if (current.isPresent() && !current.get().source().equals("HUB")) {
                 throw new ResponseStatusException(CONFLICT, "HUB_NAME_COLLISION");
+            }
             if (current.isPresent() && current.get().stable() != null && version(tenant, "SKILL", key,
-                current.get().stable()).equals(body))
+                current.get().stable()).equals(body)) {
                 continue;
+            }
             long rev = current.map(Asset::revision).orElse(0L);
             var saved = write(tenant, "SKILL", key, "HUB", "skills-hub", new Save(rev, body));
             change(tenant, saved, "skills-hub",
@@ -219,8 +228,9 @@ public class AssetService {
         }
         for (var asset : list(tenant)) {
             if (asset.type().equals("SKILL") && asset.source()
-                .equals("HUB") && asset.stable() != null && !manifest.containsKey(asset.key()))
+                .equals("HUB") && asset.stable() != null && !manifest.containsKey(asset.key())) {
                 change(tenant, asset, "skills-hub", new Deploy(asset.revision(), "DISABLE", null, 0, "远程目录已下线"));
+            }
         }
     }
 

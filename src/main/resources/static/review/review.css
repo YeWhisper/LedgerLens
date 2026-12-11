@@ -408,6 +408,16 @@ dialog::backdrop {
   grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
+#password-login:not([hidden]) {
+  display: grid;
+  gap: 12px;
+  max-width: 24rem;
+  margin-block: 1rem;
+}
+#password-login input {
+  display: block;
+  margin-top: 4px;
+}
 .form-grid label,
 .review-label {
   display: block;

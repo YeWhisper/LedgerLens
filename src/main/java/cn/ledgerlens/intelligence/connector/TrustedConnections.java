@@ -1,5 +1,7 @@
 package cn.ledgerlens.intelligence.connector;
 
+import cn.ledgerlens.observability.TraceTasks;
+import cn.ledgerlens.observability.FailureLog;
 import cn.ledgerlens.intelligence.Data;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -37,7 +39,7 @@ public class TrustedConnections {
         var t = new Thread(r, "ledger-connector-timeout");
         t.setDaemon(true);
         return t;
-    });
+    }, new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
 
     static {
         CLOSER.setRemoveOnCancelPolicy(true);
@@ -67,16 +69,20 @@ public class TrustedConnections {
     public Response send(String connection, String path, Caller actor, String method, Map<String, ?> args,
         Map<String, String> headers, Duration deadline) {
         Endpoint ep = registry.get(connection);
-        if (ep == null)
+        if (ep == null) {
             throw Data.unavailable("CONNECTION_NOT_CONFIGURED");
-        if (ep.tenants() == null || !(ep.tenants().contains("*") || ep.tenants().contains(actor.tenant())))
+        }
+        if (ep.tenants() == null || !(ep.tenants().contains("*") || ep.tenants().contains(actor.tenant()))) {
             throw Data.denied();
+        }
         if (ep.paths() == null || !ep.paths().contains(path) || !path.matches("/[a-zA-Z0-9/_~.:-]*") || path.contains(
-            "..") || path.startsWith("//"))
+            "..") || path.startsWith("//")) {
             throw Data.denied();
+        }
         URI base = ep.origin();
-        if (base == null || !"https".equals(base.getScheme()) || base.getHost() == null || base.getUserInfo() != null)
+        if (base == null || !"https".equals(base.getScheme()) || base.getHost() == null || base.getUserInfo() != null) {
             throw Data.unavailable("INVALID_TRUSTED_ORIGIN");
+        }
         String query = "";
         if (method.equals("GET") && !args.isEmpty()) {
             query = "?" + args.entrySet().stream().map(e -> enc(e.getKey()) + "=" + enc(String.valueOf(e.getValue())))
@@ -87,8 +93,9 @@ public class TrustedConnections {
             .header("X-Ledger-Tenant", actor.tenant()).header("X-Ledger-Subject", actor.user())
             .header("X-Ledger-Scopes", String.join(" ", new TreeSet<>(actor.scopes())))
             .header("X-Ledger-Channel", actor.channel());
-        if (ep.token() != null && !ep.token().isBlank())
+        if (ep.token() != null && !ep.token().isBlank()) {
             req.header("Authorization", "Bearer " + ep.token());
+        }
         headers.forEach(req::header);
         switch (method) {
             case "POST" -> req.POST(HttpRequest.BodyPublishers.ofString(Data.json(args)));
@@ -100,30 +107,35 @@ public class TrustedConnections {
             var response = client.send(req.build(), HttpResponse.BodyHandlers.ofInputStream());
             // 请求头超时并不限制响应体读取，关闭卡住的数据流以回收连接。
             try (InputStream in = response.body()) {
-                var deadlineTask = CLOSER.schedule(() -> {
+                var deadlineTask = CLOSER.schedule(TraceTasks.capture(() -> {
                     try {
                         in.close();
-                    } catch (IOException ignored) {
+                    } catch (IOException failure) {
+                        FailureLog.warn(TrustedConnections.class, failure, "Connector response stream close failed");
                     }
-                }, deadline.toMillis(), TimeUnit.MILLISECONDS);
+                }), deadline.toMillis(), TimeUnit.MILLISECONDS);
                 byte[] bytes;
                 try {
                     bytes = in.readNBytes(512 * 1024 + 1);
                 } finally {
                     deadlineTask.cancel(false);
                 }
-                if (bytes.length > 512 * 1024)
+                if (bytes.length > 512 * 1024) {
                     throw Data.unavailable("CONNECTOR_RESPONSE_TOO_LARGE");
-                if (response.statusCode() / 100 != 2)
+                }
+                if (response.statusCode() / 100 != 2) {
                     throw Data.unavailable("CONNECTOR_HTTP_" + response.statusCode());
+                }
                 return new Response(response.statusCode(), new String(bytes, StandardCharsets.UTF_8),
                     response.headers());
             }
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            throw Data.unavailable("CONNECTOR_INTERRUPTED");
+            throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "CONNECTOR_INTERRUPTED", ex);
         } catch (IOException ex) {
-            throw Data.unavailable("CONNECTOR_UNAVAILABLE");
+            throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "CONNECTOR_UNAVAILABLE", ex);
         }
     }
 

@@ -48,9 +48,11 @@ public class SkillCatalog {
         this.enterprise = enterprise;
         this.hitl = hitl;
         Map<String, JavaSkill> names = new HashMap<>();
-        for (var h : handlers)
-            if (names.put(h.name(), h) != null)
+        for (var h : handlers) {
+            if (names.put(h.name(), h) != null) {
                 throw new IllegalArgumentException("Duplicate JavaSkill: " + h.name());
+            }
+        }
         beans = Map.copyOf(names);
     }
 
@@ -60,8 +62,9 @@ public class SkillCatalog {
         skills.putAll(registry.active(actor.tenant(), "SKILL", actor.user()));
         var tools = new LinkedHashMap<String, JsonNode>();
         registry.active(actor.tenant(), "TOOL", actor.user()).forEach((name, raw) -> {
-            if (!raw.path("enabled").asBoolean(true))
+            if (!raw.path("enabled").asBoolean(true)) {
                 return;
+            }
             var tool = ApiSchema.resolve(raw);
             tools.put(name, tool);
             // 发布的工具在下一轮即可成为 Agent 的候选；已有同名业务技能的授权定义始终优先。
@@ -80,29 +83,35 @@ public class SkillCatalog {
         for (var item : skills.entrySet()) {
             String name = item.getKey();
             JsonNode def = item.getValue();
-            if (!def.path("enabled").asBoolean(true) || agent.has("skills") && !allowed.contains(name))
+            if (!def.path("enabled").asBoolean(true) || agent.has("skills") && !allowed.contains(name)) {
                 continue;
-            if (!route.skills().isEmpty() && !route.skills().contains(name))
+            }
+            if (!route.skills().isEmpty() && !route.skills().contains(name)) {
                 continue;
+            }
             var scopes = new HashSet<>(Data.strings(def.path("requiredScopes")));
-            if (def.hasNonNull("scope"))
+            if (def.hasNonNull("scope")) {
                 scopes.add(def.get("scope").asText());
+            }
             if (!"NONE".equals(mode) && !actor.scopes().containsAll(scopes)) {
-                if ("REJECT".equals(mode))
+                if ("REJECT".equals(mode)) {
                     throw Data.denied();
+                }
                 continue;
             }
             String target = def.path("target").asText("");
             JsonNode external = tools.get(target);
             JsonNode schema = def.path("inputSchema");
-            if (schema.isMissingNode() && external != null)
+            if (schema.isMissingNode() && external != null) {
                 schema = external.path("inputSchema");
+            }
             Map<String, Object> parameters = schema.isObject() ? Data.JSON.convertValue(schema, new TypeReference<>() {
             }) : Map.of("type", "object", "properties", Map.of(), "additionalProperties", false);
             String description = def.path("description").asText(name);
             String doc = def.path("document").asText("");
-            if ("MARKDOWN".equals(def.path("kind").asText()) && def.hasNonNull("resource"))
+            if ("MARKDOWN".equals(def.path("kind").asText()) && def.hasNonNull("resource")) {
                 doc = Data.document(def.path("resource").asText());
+            }
             String contract = doc;
             int timeout = Math.max(1, Math.min(120, def.path("timeoutSeconds").asInt(12)));
             int retries = Math.max(0, Math.min(3, def.path("retries").asInt(0)));
@@ -126,8 +135,9 @@ public class SkillCatalog {
                     String key = Data.operationKey(turn, name, def, external, args);
                     var gate = guarded ? hitl.check(actor, attempt, thread, name, key, args) : null;
                     if (gate != null && !"GRANTED".equals(gate.status())) {
-                        if ("PENDING".equals(gate.status()))
+                        if ("PENDING".equals(gate.status())) {
                             onPause.run();
+                        }
                         List<Evidence> saved =
                             gate.receipt() != null ? List.of(Data.JSON.convertValue(gate.receipt(), Evidence[].class))
                                 : List.of(new Evidence(name, "审批状态 " + gate.status(), "approval:" + gate.id()));
@@ -138,16 +148,19 @@ public class SkillCatalog {
                         List<Evidence> evidence = switch (def.path("kind").asText()) {
                             case "YAML", "MARKDOWN" -> {
                                 var gathered = new ArrayList<Evidence>();
-                                if (!contract.isBlank())
+                                if (!contract.isBlank()) {
                                     gathered.add(new Evidence(name, contract, "skill:" + name));
-                                if (!target.isBlank())
+                                }
+                                if (!target.isBlank()) {
                                     gathered.add(invokeExternal(actor, name, external, args, key, timeout));
+                                }
                                 yield gathered;
                             }
                             case "JAVA" -> {
                                 var handler = beans.get(def.path("handler").asText());
-                                if (handler == null)
+                                if (handler == null) {
                                     throw Data.unavailable("JAVA_HANDLER_MISSING");
+                                }
                                 yield List.of(new Evidence(name,
                                     handler.execute(actor, route.rewritten(), route.entities(), args),
                                     "java:" + handler.name()));
@@ -163,13 +176,15 @@ public class SkillCatalog {
                         };
                         return List.copyOf(evidence);
                     }).subscribeOn(Schedulers.boundedElastic()).timeout(Duration.ofSeconds(timeout));
-                    if (retries > 0 && !guarded)
+                    if (retries > 0 && !guarded) {
                         call = call.retryWhen(Retry.backoff(retries, Duration.ofMillis(150)).filter(
                             ex -> !(ex instanceof ResponseStatusException r) || r.getStatusCode().is5xxServerError()));
+                    }
                     // 只在成功尝试后提交证据。上游收到的幂等键在每次重试时保持一致。
                     return call.map(items -> {
-                        if (gate != null)
+                        if (gate != null) {
                             hitl.completed(gate.id(), items);
+                        }
                         items.forEach(committed);
                         return ToolResultBlock.text(items.isEmpty() ? "当前知识源没有匹配依据。" : Data.json(items));
                     });
@@ -181,10 +196,12 @@ public class SkillCatalog {
 
     private Evidence invokeExternal(Caller actor, String name, JsonNode def, Map<String, Object> args, String key,
         int timeout) {
-        if (def == null || !def.path("enabled").asBoolean(true))
+        if (def == null || !def.path("enabled").asBoolean(true)) {
             throw Data.unavailable("TOOL_ASSET_MISSING");
-        if (!actor.scopes().containsAll(Data.strings(def.path("requiredScopes"))))
+        }
+        if (!actor.scopes().containsAll(Data.strings(def.path("requiredScopes")))) {
             throw Data.denied();
+        }
         return new Evidence(name, enterprise.execute(def, actor, args, key, timeout),
             def.path("connection").asText() + ":" + def.path("operation").asText(name));
     }

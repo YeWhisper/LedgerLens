@@ -34,28 +34,32 @@ public final class Data {
     }
 
     public static String document(String name) {
-        if (!name.matches("[a-z][a-z0-9-]{0,63}"))
+        if (!name.matches("[a-z][a-z0-9-]{0,63}")) {
             throw bad("INVALID_SKILL_RESOURCE");
+        }
         try (var in = new ClassPathResource("intelligence/" + name + "/SKILL.md").getInputStream()) {
             return new String(in.readNBytes(16000), StandardCharsets.UTF_8);
         } catch (IOException e) {
-            throw bad("SKILL_RESOURCE_MISSING");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "SKILL_RESOURCE_MISSING", e);
         }
     }
 
     public static List<String> strings(JsonNode x) {
-        if (!x.isArray())
+        if (!x.isArray()) {
             return List.of();
+        }
         var list = new ArrayList<String>();
-        for (var v : x)
-            if (v.isTextual() && !v.asText().isBlank())
+        for (var v : x) {
+            if (v.isTextual() && !v.asText().isBlank()) {
                 list.add(v.asText());
+            }
+        }
         return List.copyOf(list);
     }
 
     public static Map<String, JsonNode> fields(JsonNode n) {
         Map<String, JsonNode> map = new LinkedHashMap<>();
-        n.fields().forEachRemaining(e -> map.put(e.getKey(), e.getValue()));
+        n.properties().forEach(e -> map.put(e.getKey(), e.getValue()));
         return map;
     }
 
@@ -86,7 +90,7 @@ public final class Data {
         try {
             return JSON.readTree(s);
         } catch (IOException e) {
-            throw bad("INVALID_JSON");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "INVALID_JSON", e);
         }
     }
 

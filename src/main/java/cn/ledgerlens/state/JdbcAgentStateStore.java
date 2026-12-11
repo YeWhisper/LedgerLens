@@ -87,12 +87,14 @@ final class JdbcAgentStateStore implements AgentStateStore {
         var bodies = db.queryForList("""
             SELECT body::text FROM agent_state WHERE tenant=? AND user_id=? AND session_id=? AND state_key=?
             """, String.class, tenant, Objects.toString(user, ""), session, key);
-        if (bodies.isEmpty())
+        if (bodies.isEmpty()) {
             return List.of();
+        }
         try {
             var values = new ArrayList<T>();
-            for (var item : json.readTree(bodies.get(0)))
+            for (var item : json.readTree(bodies.get(0))) {
                 values.add(JsonUtils.getJsonCodec().fromJson(item.toString(), type));
+            }
             return List.copyOf(values);
         } catch (java.io.IOException e) {
             throw new IllegalStateException("Invalid stored SDK state", e);

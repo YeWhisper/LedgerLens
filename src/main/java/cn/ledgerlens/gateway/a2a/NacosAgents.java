@@ -1,5 +1,6 @@
 package cn.ledgerlens.gateway.a2a;
 
+import cn.ledgerlens.observability.FailureLog;
 import cn.ledgerlens.security.TrustedEndpoint;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -9,8 +10,6 @@ import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.env.Environment;
@@ -30,11 +29,11 @@ import reactor.core.publisher.Mono;
  */
 @Component
 class NacosAgents {
-    private static final Logger LOG = LoggerFactory.getLogger(NacosAgents.class);
     private final Config cfg;
     private final String publicUrl;
     private final WebClient http = A2aPeers.httpClient();
     private final ObjectMapper json;
+    private final Object registrationLock = new Object();
     private String token = "";
     private Instant refresh = Instant.EPOCH;
     private boolean registered;
@@ -46,8 +45,9 @@ class NacosAgents {
         if (cfg != null) {
             Objects.requireNonNull(cfg.origin());
             TrustedEndpoint.requireHttps(cfg.origin());
-            if (cfg.service() != null && (publicUrl.isBlank() || cfg.ip() == null || cfg.port() == null || cfg.port() < 1 || cfg.port() > 65535))
+            if (cfg.service() != null && (publicUrl.isBlank() || cfg.ip() == null || cfg.port() == null || cfg.port() < 1 || cfg.port() > 65535)) {
                 throw new IllegalArgumentException("Nacos registration requires public-url, instance IP and port");
+            }
         }
     }
 
@@ -55,56 +55,71 @@ class NacosAgents {
         return Objects.requireNonNullElse(cfg.group(), "DEFAULT_GROUP");
     }
 
-    private synchronized String credential() {
-        if (cfg.username() == null || cfg.username().isBlank())
-            return "";
-        if (Instant.now().isBefore(refresh))
+    private String credential() {
+        synchronized (registrationLock) {
+            if (cfg.username() == null || cfg.username().isBlank()) {
+                return "";
+            }
+            if (Instant.now().isBefore(refresh)) {
+                return token;
+            }
+            var form = new LinkedMultiValueMap<String, String>();
+            form.add("username", cfg.username());
+            form.add("password", cfg.password());
+            var data =
+                http.post().uri(cfg.origin().resolve("/nacos/v1/auth/users/login")).body(BodyInserters.fromFormData(form))
+                    .retrieve().bodyToMono(JsonNode.class).block(Duration.ofSeconds(4));
+            if (data == null || data.path("accessToken").asText().isBlank()) {
+                throw A2aPeers.unavailable();
+            }
+            token = data.get("accessToken").asText();
+            refresh = Instant.now().plusSeconds(Math.max(1, data.path("tokenTtl").asInt(60) - 30));
             return token;
-        var form = new LinkedMultiValueMap<String, String>();
-        form.add("username", cfg.username());
-        form.add("password", cfg.password());
-        var data =
-            http.post().uri(cfg.origin().resolve("/nacos/v1/auth/users/login")).body(BodyInserters.fromFormData(form))
-                .retrieve().bodyToMono(JsonNode.class).block(Duration.ofSeconds(4));
-        if (data == null || data.path("accessToken").asText().isBlank())
-            throw A2aPeers.unavailable();
-        token = data.get("accessToken").asText();
-        refresh = Instant.now().plusSeconds(Math.max(1, data.path("tokenTtl").asInt(60) - 30));
-        return token;
+        }
     }
 
     private URI uri(String path, Map<String, ?> params, String service) {
         var b = UriComponentsBuilder.fromUri(cfg.origin().resolve("/nacos/v1/ns/instance" + path))
             .queryParam("groupName", group()).queryParam("serviceName", service);
-        if (cfg.namespace() != null)
+        if (cfg.namespace() != null) {
             b.queryParam("namespaceId", cfg.namespace());
+        }
         String access = credential();
-        if (!access.isEmpty())
+        if (!access.isEmpty()) {
             b.queryParam("accessToken", access);
+        }
         params.forEach(b::queryParam);
         return b.build().encode().toUri();
     }
 
     Mono<URI> origin(A2aPeers.Peer peer) {
         URI primary = peer.origins().get(0);
-        if (peer.service() == null || peer.service().isBlank())
+        if (peer.service() == null || peer.service().isBlank()) {
             return Mono.just(primary);
-        if (cfg == null)
+        }
+        if (cfg == null) {
             return Mono.just(primary);
+        }
         return Mono.fromCallable(() -> uri("/list", Map.of("healthyOnly", true), peer.service()))
             .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic())
             .flatMap(u -> http.get().uri(u).retrieve().bodyToMono(JsonNode.class)).timeout(Duration.ofSeconds(5))
             .map(data -> {
                 var allowed = new ArrayList<URI>();
-                for (var i : data.path("hosts"))
+                for (var i : data.path("hosts")) {
                     if (i.path("healthy").asBoolean() && i.path("enabled").asBoolean()) {
                         String discovered = i.at("/metadata/a2aOrigin").asText();
-                        for (URI pinned : peer.origins())
-                            if (pinned.resolve("/").toString().equals(discovered))
+                        for (URI pinned : peer.origins()) {
+                            if (pinned.resolve("/").toString().equals(discovered)) {
                                 allowed.add(pinned);
+                            }
+                        }
                     }
+                }
                 return allowed;
-            }).onErrorResume(e -> Mono.just(new ArrayList<>(List.of(primary)))).flatMap(
+            }).onErrorResume(e -> {
+                FailureLog.warn(NacosAgents.class, e, "Nacos discovery failed, using configured peer");
+                return Mono.just(new ArrayList<>(List.of(primary)));
+            }).flatMap(
                 ok -> ok.isEmpty() ? Mono.error(A2aPeers.unavailable())
                     : Mono.just(ok.get(java.util.concurrent.ThreadLocalRandom.current().nextInt(ok.size()))));
     }
@@ -118,41 +133,47 @@ class NacosAgents {
     }
 
     @Scheduled(fixedDelay = 5000)
-    synchronized void registerOrBeat() {
-        if (cfg == null || cfg.service() == null)
-            return;
-        try {
-            var fields = instance();
-            if (!registered) {
-                fields.put("metadata",
-                    json.writeValueAsString(Map.of("a2aOrigin", URI.create(publicUrl).resolve("/").toString())));
-                http.post().uri(uri("", fields, cfg.service())).retrieve().toBodilessEntity()
-                    .block(Duration.ofSeconds(4));
-                registered = true;
-            } else {
-                var beat = new LinkedHashMap<>(fields);
-                beat.put("serviceName", group() + "@@" + cfg.service());
-                beat.put("cluster", "DEFAULT");
-                fields.put("beat", json.writeValueAsString(beat));
-                var result = http.put().uri(uri("/beat", fields, cfg.service())).retrieve().bodyToMono(JsonNode.class)
-                    .block(Duration.ofSeconds(4));
-                registered = result != null && result.path("code").asInt() == 10200;
+    void registerOrBeat() {
+        synchronized (registrationLock) {
+            if (cfg == null || cfg.service() == null) {
+                return;
             }
-        } catch (Exception e) {
-            registered = false;
-            LOG.warn("Nacos registration will retry ({})", e.getClass().getSimpleName());
+            try {
+                var fields = instance();
+                if (!registered) {
+                    fields.put("metadata",
+                        json.writeValueAsString(Map.of("a2aOrigin", URI.create(publicUrl).resolve("/").toString())));
+                    http.post().uri(uri("", fields, cfg.service())).retrieve().toBodilessEntity()
+                        .block(Duration.ofSeconds(4));
+                    registered = true;
+                } else {
+                    var beat = new LinkedHashMap<>(fields);
+                    beat.put("serviceName", group() + "@@" + cfg.service());
+                    beat.put("cluster", "DEFAULT");
+                    fields.put("beat", json.writeValueAsString(beat));
+                    var result = http.put().uri(uri("/beat", fields, cfg.service())).retrieve().bodyToMono(JsonNode.class)
+                        .block(Duration.ofSeconds(4));
+                    registered = result != null && result.path("code").asInt() == 10200;
+                }
+            } catch (Exception e) {
+                registered = false;
+                FailureLog.warn(NacosAgents.class, e, "Nacos registration will retry");
+            }
         }
     }
 
     @PreDestroy
-    synchronized void deregister() {
-        if (!registered)
-            return;
-        try {
-            http.delete().uri(uri("", instance(), cfg.service())).retrieve().toBodilessEntity()
-                .block(Duration.ofSeconds(3));
-        } catch (RuntimeException e) {
-            LOG.warn("Nacos will expire the ephemeral instance");
+    void deregister() {
+        synchronized (registrationLock) {
+            if (!registered) {
+                return;
+            }
+            try {
+                http.delete().uri(uri("", instance(), cfg.service())).retrieve().toBodilessEntity()
+                    .block(Duration.ofSeconds(3));
+            } catch (RuntimeException e) {
+                FailureLog.warn(NacosAgents.class, e, "Nacos will expire the ephemeral instance");
+            }
         }
     }
 

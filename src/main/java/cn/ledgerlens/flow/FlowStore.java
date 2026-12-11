@@ -55,22 +55,25 @@ public class FlowStore {
                 SELECT *,(lease_until>clock_timestamp()) AS live FROM flow_instance
                 WHERE id=? AND tenant=? AND owner_id=? FOR UPDATE
                 """, (rs, n) -> {
-                if (!c.question().equals(rs.getString("question")))
+                if (!c.question().equals(rs.getString("question"))) {
                     throw conflict("FLOW_INPUT_CHANGED");
+                }
                 Plan pinned = read(rs.getString("plan"), Plan.class);
                 return switch (rs.getString("status")) {
                     case "SUCCEEDED" -> new Lease(null, pinned, read(rs.getString("result"), Result.class));
                     case "PAUSED" -> new Lease(null, pinned, new Result("PAUSED", "", Map.of()));
                     case "RUNNING" -> {
-                        if (rs.getBoolean("live"))
+                        if (rs.getBoolean("live")) {
                             throw conflict("FLOW_BUSY");
+                        }
                         yield new Lease(UUID.randomUUID(), pinned, null);
                     }
                     default -> new Lease(UUID.randomUUID(), pinned, null);
                 };
             }, c.runId(), c.tenant(), c.user());
-            if (rows.isEmpty())
+            if (rows.isEmpty()) {
                 throw notFound();
+            }
             var lease = rows.get(0);
             if (lease.token() != null) {
                 db.update(
@@ -93,14 +96,17 @@ public class FlowStore {
         var rows =
             db.query("SELECT status,token,lease_until>clock_timestamp() FROM flow_instance WHERE id=? FOR UPDATE",
                 (rs, n) -> {
-                    if ("PAUSED".equals(rs.getString(1)))
+                    if ("PAUSED".equals(rs.getString(1))) {
                         throw new Paused();
-                    if (!token.equals(rs.getObject(2)) || !rs.getBoolean(3))
+                    }
+                    if (!token.equals(rs.getObject(2)) || !rs.getBoolean(3)) {
                         throw new Lost();
+                    }
                     return true;
                 }, c.runId());
-        if (rows.isEmpty())
+        if (rows.isEmpty()) {
             throw new Lost();
+        }
     }
 
     void startStep(Context c, UUID token, String step, int order, List<Node> nodes) {
@@ -111,12 +117,14 @@ public class FlowStore {
                 ON CONFLICT(run_id,name) DO UPDATE SET status='IN_PROGRESS'
                 WHERE flow_step.status IN ('TODO','FAILED')
                 """, c.runId(), step, order);
-            for (Node n : nodes)
+            for (Node n : nodes) {
                 db.update("""
                     INSERT INTO flow_checkpoint(run_id,step,node,agent,status) VALUES(?,?,?,?,'TODO') ON CONFLICT DO NOTHING
                     """, c.runId(), step, n.id(), n.agent());
-            if (started != 0)
+            }
+            if (started != 0) {
                 event(c, "STEP_STARTED", step, "");
+            }
         });
     }
 
@@ -126,8 +134,9 @@ public class FlowStore {
             String cached =
                 db.queryForObject("SELECT reply::text FROM flow_checkpoint WHERE run_id=? AND step=? AND node=?",
                     String.class, c.runId(), step, node.id());
-            if (cached != null)
+            if (cached != null) {
                 return read(cached, Reply.class);
+            }
             db.update("""
                 UPDATE flow_checkpoint SET status='IN_PROGRESS',attempts=attempts+1,todo_ordinal=COALESCE(todo_ordinal,
                 (SELECT ordinal FROM flow_todo WHERE run_id=? AND status='IN_PROGRESS')) WHERE run_id=? AND step=? AND node=?
@@ -150,8 +159,9 @@ public class FlowStore {
         tx.executeWithoutResult(s -> {
             fenced(c, token);
             if (db.update("UPDATE flow_step SET status='DONE' WHERE run_id=? AND name=? AND status='IN_PROGRESS'",
-                c.runId(), step) > 0)
+                c.runId(), step) > 0) {
                 event(c, "STEP_FINISHED", step, "");
+            }
         });
     }
 
@@ -204,14 +214,17 @@ public class FlowStore {
             List<Context> contexts = db.query("""
                 SELECT question FROM flow_instance WHERE id=? AND tenant=? AND owner_id=? FOR UPDATE
                 """, (rs, n) -> new Context(id, tenant, user, rs.getString(1)), id, tenant, user);
-            if (contexts.isEmpty())
+            if (contexts.isEmpty()) {
                 throw notFound();
+            }
             String before = db.queryForObject("SELECT status FROM flow_instance WHERE id=?", String.class, id);
             String after = resume ? "READY" : "PAUSED";
-            if (after.equals(before))
+            if (after.equals(before)) {
                 return;
-            if (resume ? !"PAUSED".equals(before) : "SUCCEEDED".equals(before))
+            }
+            if (resume ? !"PAUSED".equals(before) : "SUCCEEDED".equals(before)) {
                 throw conflict("FLOW_STATE_CONFLICT");
+            }
             // 清除 token 后，暂停前的慢调用即使较晚返回，也无法覆盖恢复后写入的结果。
             db.update("UPDATE flow_instance SET status=?,token=NULL,lease_until=NULL WHERE id=?", after, id);
             // 子流程也有自己的租约。暂停时撤销子租约，已经完成的节点仍然命中检查点。
@@ -234,16 +247,19 @@ public class FlowStore {
             var list = todos(c.runId());
             if ("init".equals(action) || "append".equals(action)) {
                 if ("init".equals(action) && !list.isEmpty()) {
-                    if (!list.stream().map(t -> t.get("title")).toList().equals(titles))
+                    if (!list.stream().map(t -> t.get("title")).toList().equals(titles)) {
                         throw conflict("TODO_ALREADY_INITIALIZED");
+                    }
                     return list;
                 }
-                if (titles == null || titles.isEmpty() || list.size() + titles.size() > 48)
+                if (titles == null || titles.isEmpty() || list.size() + titles.size() > 48) {
                     throw conflict("TODO_SIZE");
+                }
                 int order = list.size();
                 for (String title : titles) {
-                    if (title == null || title.isBlank() || title.length() > 300)
+                    if (title == null || title.isBlank() || title.length() > 300) {
                         throw conflict("TODO_TITLE");
+                    }
                     db.update("INSERT INTO flow_todo(run_id,ordinal,title,status) VALUES(?,?,?,'TODO')", c.runId(),
                         ++order, title);
                 }
@@ -255,8 +271,9 @@ public class FlowStore {
                     default -> throw conflict("TODO_ACTION");
                 };
                 if (db.update("UPDATE flow_todo SET status=? WHERE run_id=? AND ordinal=? AND status='IN_PROGRESS'",
-                    next, c.runId(), ordinal) != 1)
+                    next, c.runId(), ordinal) != 1) {
                     throw conflict("TODO_NOT_ACTIVE");
+                }
             }
             db.update("""
                 UPDATE flow_todo SET status='IN_PROGRESS' WHERE run_id=? AND ordinal=(

@@ -22,7 +22,8 @@ public class ThreadAccess {
 
     public void requireOwner(Identity who, UUID thread) {
         if (!db.queryForObject("SELECT EXISTS(SELECT 1 FROM gw_thread WHERE id=? AND tenant=? AND owner_id=?)",
-            Boolean.class, thread, who.tenant(), who.user()))
+            Boolean.class, thread, who.tenant(), who.user())) {
             throw Problem.missing();
+        }
     }
 }

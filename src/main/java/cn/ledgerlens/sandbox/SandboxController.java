@@ -5,7 +5,13 @@ import cn.ledgerlens.shared.Problem;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Base64;
 import java.util.Objects;
@@ -20,10 +26,10 @@ import java.util.concurrent.CompletableFuture;
  */
 @RestController
 @RequestMapping("/v2/threads/{thread}/sandbox")
-class SandboxApi {
+class SandboxController {
     private final SandboxWorkspace sandbox;
 
-    SandboxApi(SandboxWorkspace sandbox) {
+    SandboxController(SandboxWorkspace sandbox) {
         this.sandbox = sandbox;
     }
 
@@ -39,10 +45,11 @@ class SandboxApi {
         try {
             bytes = Base64.getDecoder().decode(Objects.requireNonNullElse(body.base64(), ""));
         } catch (IllegalArgumentException e) {
-            throw Problem.bad("INVALID_BASE64");
+            throw Problem.bad("INVALID_BASE64", e);
         }
-        if (body.base64() == null || bytes.length > 24576)
+        if (body.base64() == null || bytes.length > 24576) {
             throw Problem.bad("SANDBOX_FILE_SIZE");
+        }
         return sandbox.execute(Identity.from(auth), thread, "sync", name, bytes);
     }
 

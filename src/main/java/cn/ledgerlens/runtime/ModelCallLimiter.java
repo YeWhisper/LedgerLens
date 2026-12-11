@@ -31,7 +31,9 @@ public final class ModelCallLimiter implements MiddlewareBase, MeterBinder {
     private final LongAdder rejected = new LongAdder();
 
     public ModelCallLimiter(int limit) {
-        if (limit < 1) throw new IllegalArgumentException("ledger.model.max-concurrent-calls must be positive");
+        if (limit < 1) {
+            throw new IllegalArgumentException("ledger.model.max-concurrent-calls must be positive");
+        }
         this.limit = limit;
         this.permits = new Semaphore(limit);
     }
@@ -42,13 +44,15 @@ public final class ModelCallLimiter implements MiddlewareBase, MeterBinder {
         return guard(() -> next.apply(input));
     }
 
-    /** 意图分类等直接调用 Model 的路径也使用这里。订阅时获取，流结束、出错或被取消时归还。 */
+    /** 在订阅模型流时获取额度，完成、出错或被取消时归还。 */
     public <T> Flux<T> guard(Supplier<Flux<T>> call) {
         return Flux.using(this::acquire, permit -> call.get(), Semaphore::release);
     }
 
     private Semaphore acquire() {
-        if (permits.tryAcquire()) return permits;
+        if (permits.tryAcquire()) {
+            return permits;
+        }
         rejected.increment();
         throw new RejectedExecutionException("MODEL_CALL_CAPACITY_EXHAUSTED");
     }

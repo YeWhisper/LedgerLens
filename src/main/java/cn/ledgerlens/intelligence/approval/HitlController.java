@@ -9,7 +9,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 /**
  * 向复核员展示待审批工具调用，接收通过或拒绝决定并交回原任务处理。
@@ -19,10 +24,10 @@ import org.springframework.web.bind.annotation.*;
  */
 @RestController
 @RequestMapping("/v1/runs/{runId}/hitl")
-class HITLApi {
+class HitlController {
     private final HITLStore store;
 
-    HITLApi(HITLStore store) {
+    HitlController(HITLStore store) {
         this.store = store;
     }
 
@@ -49,15 +54,17 @@ class HITLApi {
      */
     record Decision(Boolean approved, String reason, String instruction) {
         boolean resolve() {
-            if (instruction == null && approved != null)
+            if (instruction == null && approved != null) {
                 return approved;
+            }
             Boolean intent = switch (Objects.toString(instruction, "").strip()) {
                 case "同意", "同意执行", "批准", "确认执行" -> true;
                 case "拒绝", "拒绝执行", "不同意", "不批准" -> false;
                 default -> null;
             };
-            if (intent == null || approved != null && !approved.equals(intent))
+            if (intent == null || approved != null && !approved.equals(intent)) {
                 throw Problem.bad("HITL_DECISION_REQUIRED");
+            }
             return intent;
         }
     }

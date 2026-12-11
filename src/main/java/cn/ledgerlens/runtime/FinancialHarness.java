@@ -1,5 +1,6 @@
 package cn.ledgerlens.runtime;
 
+import cn.ledgerlens.observability.FailureLog;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.harness.agent.HarnessAgent;
 import io.agentscope.harness.agent.filesystem.remote.RemoteFilesystem;
@@ -66,7 +67,9 @@ public final class FinancialHarness implements AutoCloseable {
         // SDK 还会安装通用等待工具。金融任务只发布本次身份已获授权的业务工具。
         var toolkit = agent.getToolkit();
         for (String tool : Set.copyOf(toolkit.getToolNames())) {
-            if (!authorizedTools.contains(tool)) toolkit.removeTool(tool);
+            if (!authorizedTools.contains(tool)) {
+                toolkit.removeTool(tool);
+            }
         }
         return agent;
     }
@@ -77,7 +80,9 @@ public final class FinancialHarness implements AutoCloseable {
     }
 
     @Override public void close() {
-        if (workspace == null) return;
+        if (workspace == null) {
+            return;
+        }
         try {
             Files.walkFileTree(workspace, new SimpleFileVisitor<>() {
                 @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
@@ -85,13 +90,15 @@ public final class FinancialHarness implements AutoCloseable {
                     return FileVisitResult.CONTINUE;
                 }
                 @Override public FileVisitResult postVisitDirectory(Path dir, IOException failure) throws IOException {
-                    if (failure != null) throw failure;
+                    if (failure != null) {
+                        throw failure;
+                    }
                     Files.delete(dir);
                     return FileVisitResult.CONTINUE;
                 }
             });
         } catch (IOException failure) {
-            org.slf4j.LoggerFactory.getLogger(FinancialHarness.class).warn("Harness temporary workspace cleanup failed", failure);
+            FailureLog.warn(FinancialHarness.class, failure, "Harness temporary workspace cleanup failed");
         }
     }
 }

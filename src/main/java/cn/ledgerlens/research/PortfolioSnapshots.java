@@ -27,7 +27,7 @@ public class PortfolioSnapshots {
         this.json = json;
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public boolean importSnapshot(Actor actor, UUID id, Snapshot snapshot) {
         snapshot.validateBusinessRules();
         String body = json.write(snapshot);
@@ -37,8 +37,9 @@ public class PortfolioSnapshots {
             """, actor.tenant(), id, body, actor.subject());
         if (added == 0 && !Boolean.TRUE.equals(
             db.queryForObject("SELECT payload = ?::jsonb FROM snapshot WHERE tenant=? AND id=?", Boolean.class, body,
-                actor.tenant(), id)))
+                actor.tenant(), id))) {
             throw Problem.conflict("SNAPSHOT_IMMUTABLE");
+        }
         return added == 1;
     }
 

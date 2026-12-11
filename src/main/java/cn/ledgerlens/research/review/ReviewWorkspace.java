@@ -42,10 +42,14 @@ class ReviewWorkspace {
     @GetMapping("/v1/runs")
     Page history(JwtAuthenticationToken token, @RequestParam(defaultValue = "false") boolean inbox,
                  @RequestParam(required = false) UUID before, @RequestParam(defaultValue = "25") int limit) {
-        if (limit < 1 || limit > 100) throw Problem.bad("INVALID_PAGE_SIZE");
+        if (limit < 1 || limit > 100) {
+            throw Problem.bad("INVALID_PAGE_SIZE");
+        }
         var user = Identity.from(token);
         boolean reviewer = user.scopes().contains("review");
-        if (inbox && !reviewer) throw new Problem(org.springframework.http.HttpStatus.FORBIDDEN, "REVIEW_SCOPE_REQUIRED");
+        if (inbox && !reviewer) {
+            throw new Problem(org.springframework.http.HttpStatus.FORBIDDEN, "REVIEW_SCOPE_REQUIRED");
+        }
         var rows = db.query("""
             SELECT r.id, s.payload->>'portfolio', s.payload->>'asOf', r.status, r.owner_id, r.created_at
             FROM research_run r JOIN snapshot s ON (s.tenant,s.id)=(r.tenant,r.snapshot_id)
@@ -61,7 +65,7 @@ class ReviewWorkspace {
     }
 
     @GetMapping("/v1/runs/{id}/workspace")
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    @Transactional(rollbackFor = Exception.class, readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Detail detail(JwtAuthenticationToken token, @PathVariable UUID id) {
         var user = Identity.from(token);
         var actor = new Actor(user.tenant(), user.user(), user.scopes().contains("review"));

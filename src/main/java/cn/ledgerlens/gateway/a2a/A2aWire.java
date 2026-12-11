@@ -33,8 +33,9 @@ public final class A2aWire {
     }
 
     static UUID runId(Identity who, String messageId) {
-        if (messageId.isBlank() || messageId.length() > 160)
+        if (messageId.isBlank() || messageId.length() > 160) {
             throw Problem.bad("INVALID_MESSAGE_ID");
+        }
         // 两个机构可以发送相同的 messageId，重放只在当前租户和用户内幂等。
         return UUID.nameUUIDFromBytes(
             String.join("\0", who.tenant(), who.user(), messageId).getBytes(StandardCharsets.UTF_8));
@@ -42,12 +43,14 @@ public final class A2aWire {
 
     static String text(JsonNode msg) {
         var parts = msg.path("parts");
-        if (!"user".equals(msg.path("role").asText()) || !parts.isArray() || parts.isEmpty())
+        if (!"user".equals(msg.path("role").asText()) || !parts.isArray() || parts.isEmpty()) {
             throw Problem.bad("EXPECTED_USER_TEXT");
+        }
         var text = new StringJoiner("\n");
         for (var part : parts) {
-            if (!"text".equals(part.path("kind").asText()) || !part.path("text").isTextual())
+            if (!"text".equals(part.path("kind").asText()) || !part.path("text").isTextual()) {
                 throw Problem.bad("UNSUPPORTED_PART");
+            }
             text.add(part.get("text").textValue());
         }
         return text.toString();
@@ -66,9 +69,10 @@ public final class A2aWire {
         result.put("id", s.runId());
         result.put("contextId", s.threadId());
         result.put("status", Map.of("state", state));
-        if (s.text() != null && !s.text().isBlank())
+        if (s.text() != null && !s.text().isBlank()) {
             result.put("artifacts", List.of(Map.of("artifactId", s.runId().toString(), "parts",
                 List.of(Map.of("kind", "text", "text", s.text())))));
+        }
         return result;
     }
 
@@ -115,16 +119,18 @@ public final class A2aWire {
         private boolean started, finished;
 
         List<Map<String, Object>> accept(JsonNode item) {
-            if (finished)
+            if (finished) {
                 return List.of();
+            }
             if (item.has("error")) {
                 finished = true;
                 return List.of(Map.of("type", "RUN_ERROR", "message", "对端返回协议错误"));
             }
             var r = item.path("result");
             String kind = r.path("kind").asText();
-            if (!Set.of("task", "message", "artifact-update", "status-update").contains(kind))
+            if (!Set.of("task", "message", "artifact-update", "status-update").contains(kind)) {
                 throw Problem.bad("INVALID_A2A_EVENT");
+            }
             var out = new ArrayList<Map<String, Object>>();
             if (!started) {
                 runId = r.path("taskId").asText(r.path("id").asText(r.path("messageId").asText()));
@@ -145,31 +151,40 @@ public final class A2aWire {
             if (!allowedFields.isEmpty()) {
                 var ev = new LinkedHashMap<String, Object>();
                 ev.put("type", originalType);
-                for (var name : allowedFields)
-                    if (original.path(name).isTextual())
+                for (var name : allowedFields) {
+                    if (original.path(name).isTextual()) {
                         ev.put(name, original.get(name).textValue());
+                    }
+                }
                 out.add(ev);
             }
-            if (kind.equals("artifact-update"))
+            if (kind.equals("artifact-update")) {
                 parts(out, r.path("artifact").path("artifactId").asText(), r.path("artifact").path("parts"),
                     r.path("lastChunk").asBoolean(), r.path("append").asBoolean(false));
-            if (kind.equals("task"))
-                for (var a : r.path("artifacts"))
+            }
+            if (kind.equals("task")) {
+                for (var a : r.path("artifacts")) {
                     parts(out, a.path("artifactId").asText(), a.path("parts"), true, false);
-            if (kind.equals("message"))
+                }
+            }
+            if (kind.equals("message")) {
                 parts(out, r.path("messageId").asText(), r.path("parts"), true, false);
+            }
             var statusMessage = r.at("/status/message");
-            if (statusMessage.isObject())
+            if (statusMessage.isObject()) {
                 parts(out, statusMessage.path("messageId").asText(runId + "-status"), statusMessage.path("parts"), true,
                     false);
+            }
             String state = r.at("/status/state").asText();
-            if (!state.isBlank() && !state.equals("working"))
+            if (!state.isBlank() && !state.equals("working")) {
                 out.add(Map.of("type", "CUSTOM", "name", "peer_status", "value", state));
+            }
             // 远端工具事件只供展示，运行和审批决定仍由本地服务端控制。
             if (kind.equals("message") || r.path("final").asBoolean() || Set.of("completed", "failed", "rejected",
                 "canceled", "input-required", "auth-required").contains(state)) {
-                for (var id : open)
+                for (var id : open) {
                     out.add(Map.of("type", "TEXT_MESSAGE_END", "messageId", id));
+                }
                 open.clear();
                 finished = true;
                 out.add(
@@ -184,42 +199,51 @@ public final class A2aWire {
         }
 
         private void parts(List<Map<String, Object>> out, String id, JsonNode parts, boolean last, boolean append) {
-            if (id.isBlank())
+            if (id.isBlank()) {
                 return;
+            }
             boolean replacing = messages.containsKey(id) && !append;
             if (!append && id.equals(runId + "-final") && !messages.isEmpty()) {
-                for (var prior : open)
+                for (var prior : open) {
                     out.add(Map.of("type", "TEXT_MESSAGE_END", "messageId", prior));
+                }
                 messages.clear();
                 open.clear();
                 characters = 0;
                 replacing = true;
             }
-            if (!messages.containsKey(id) && messages.size() >= 128)
+            if (!messages.containsKey(id) && messages.size() >= 128) {
                 throw Problem.bad("PEER_MESSAGE_LIMIT");
+            }
             var content = messages.computeIfAbsent(id, k -> new StringBuilder());
             if (replacing) {
                 characters -= content.length();
                 content.setLength(0);
             }
-            if (open.add(id))
+            if (open.add(id)) {
                 out.add(Map.of("type", "TEXT_MESSAGE_START", "messageId", id, "role", "assistant"));
-            for (var p : parts)
+            }
+            for (var p : parts) {
                 if ("text".equals(p.path("kind").asText()) && !p.path("text").asText().isEmpty()) {
                     String delta = p.get("text").asText();
                     characters += delta.length();
-                    if (characters > 262144)
+                    if (characters > 262144) {
                         throw Problem.bad("PEER_MESSAGE_LIMIT");
+                    }
                     content.append(delta);
-                    if (!replacing)
+                    if (!replacing) {
                         out.add(Map.of("type", "TEXT_MESSAGE_CONTENT", "messageId", id, "delta", delta));
+                    }
                 }
-            if (replacing)
+            }
+            if (replacing) {
                 out.add(Map.of("type", "MESSAGES_SNAPSHOT", "messages", messages.entrySet().stream()
                     .map(e -> Map.of("role", "assistant", "id", e.getKey(), "content", e.getValue().toString()))
                     .toList()));
-            if (last && open.remove(id))
+            }
+            if (last && open.remove(id)) {
                 out.add(Map.of("type", "TEXT_MESSAGE_END", "messageId", id));
+            }
         }
     }
 }

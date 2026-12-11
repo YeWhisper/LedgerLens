@@ -27,7 +27,7 @@ public final class DeepSeekModels {
     }
 
     public static Model create(Environment env, String requestedModel, GenerateOptions options, boolean stream) {
-        String key = env.getProperty("DEEPSEEK_API_KEY", "").trim();
+        String key = env.getProperty("ledger.deepseek.api-key", env.getProperty("DEEPSEEK_API_KEY", "")).trim();
         boolean legacyGateway = isOfficialGateway(env.getProperty("ledger.model-origin", ""));
         if (key.isEmpty() && legacyGateway) {
             key = env.getProperty("ledger.model-key", "").trim();
@@ -40,7 +40,7 @@ public final class DeepSeekModels {
             String legacyName = legacyGateway ? env.getProperty("ledger.model-name", "") : "";
             name = env.getProperty("DEEPSEEK_MODEL", "");
             if (name.isBlank()) {
-                name = legacyName.isBlank() ? DEFAULT_MODEL : legacyName;
+                name = legacyName.isBlank() ? env.getProperty("ledger.deepseek.model", DEFAULT_MODEL) : legacyName;
             }
         }
         if (name.isBlank() || name.length() > 120) {

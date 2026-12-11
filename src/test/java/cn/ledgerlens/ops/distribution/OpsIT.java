@@ -90,7 +90,7 @@ class OpsIT {
         assertThat(assets.preview(tenant,"GATEWAY","default","alice",1,json.valueToTree(Map.of("text","资金外发")))
                 .output().get("action").asText()).isEqualTo("warn");
         release(1,"PUBLISH",1,100); save(2,100);
-        var stale=catchThrowableOfType(()->release(2,"PUBLISH",2,50),ResponseStatusException.class);
+        var stale=catchThrowableOfType(ResponseStatusException.class, () -> release(2, "PUBLISH", 2, 50));
         assertThat(stale.getStatusCode().value()).isEqualTo(409);
         var canary=release(3,"PUBLISH",2,50);
         assertThat(canary.candidate()).isEqualTo(2);
@@ -113,7 +113,8 @@ class OpsIT {
 
     @Test void competingSavesDoNotOverwriteDrafts() throws Exception {
         var start=new CountDownLatch(1);
-        var pool=Executors.newFixedThreadPool(2);
+        var pool=new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(2), new ThreadPoolExecutor.AbortPolicy());
         try {
             Callable<Boolean> task=()->{
                 start.await();

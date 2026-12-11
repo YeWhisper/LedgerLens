@@ -1,3 +1,5 @@
 server.address: 127.0.0.1
 spring.flyway.enabled: true
+# 使用外部公钥的演示脚本只验证其自带的示例令牌。
+ledger.issuer: ${JWT_ISSUER:https://demo.ledgerlens.invalid}
 ledger.demo-public-key: ${DEMO_PUBLIC_KEY}

@@ -40,23 +40,26 @@ public class Documents {
         this.archive = archive;
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public Receipt upload(String tenant, String owner, MultipartFile file) throws Exception {
         return save(tenant, owner, prepare(file));
     }
 
     Prepared prepare(MultipartFile file) throws Exception {
-        if (file.isEmpty() || file.getSize() > 12 * 1024 * 1024)
+        if (file.isEmpty() || file.getSize() > 12 * 1024 * 1024) {
             throw Problem.bad("DOCUMENT_SIZE");
+        }
         String name = Optional.ofNullable(file.getOriginalFilename()).orElse("upload");
         name = name.replaceAll("[\\p{Cntrl}/\\\\]", "_");
-        if (name.isBlank() || name.length() > 200)
+        if (name.isBlank() || name.length() > 200) {
             throw Problem.bad("DOCUMENT_NAME");
+        }
         byte[] raw = file.getBytes();
         String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
         String mime = Optional.ofNullable(file.getContentType()).orElse("application/octet-stream");
-        if (mime.length() > 128)
+        if (mime.length() > 128) {
             throw Problem.bad("INVALID_MIME");
+        }
         Parsed parsed;
         try {
             parsed = parse(ext, mime, raw);
@@ -64,14 +67,14 @@ public class Documents {
             throw e;
         } catch (IOException | IllegalArgumentException | org.apache.poi.ooxml.POIXMLException |
             org.apache.poi.openxml4j.exceptions.OpenXML4JRuntimeException e) {
-            throw Problem.bad("DOCUMENT_UNREADABLE");
+            throw Problem.bad("DOCUMENT_UNREADABLE", e);
         }
         return new Prepared(name, mime, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw)),
             parsed, raw);
     }
 
     /** 文档解析可并行，等全部解析成功后再用同一事务持久化整批，避免客户端只能重试半批文件。 */
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public List<Receipt> saveBatch(String tenant, String owner, List<Prepared> files) {
         return files.stream().map(file -> save(tenant, owner, file)).toList();
     }
@@ -95,8 +98,9 @@ public class Documents {
         switch (ext) {
             case "pdf" -> {
                 try (var pdf = Loader.loadPDF(raw)) {
-                    if (pdf.isEncrypted() || pdf.getNumberOfPages() > 400)
+                    if (pdf.isEncrypted() || pdf.getNumberOfPages() > 400) {
                         throw Problem.bad("PDF_LIMIT");
+                    }
                     meta.put("pages", pdf.getNumberOfPages());
                     var strip = new PDFTextStripper();
                     strip.setSortByPosition(true);
@@ -110,47 +114,56 @@ public class Documents {
             case "docx" -> {
                 try (var doc = new XWPFDocument(new ByteArrayInputStream(raw))) {
                     for (IBodyElement b : doc.getBodyElements()) {
-                        if (b instanceof XWPFParagraph p)
+                        if (b instanceof XWPFParagraph p) {
                             append(parts, "paragraph", p.getText());
-                        if (b instanceof XWPFTable table)
-                            for (var row : table.getRows())
+                        }
+                        if (b instanceof XWPFTable table) {
+                            for (var row : table.getRows()) {
                                 append(parts, "table row", String.join(" | ",
                                     row.getTableCells().stream().map(XWPFTableCell::getText).toList()));
+                            }
+                        }
                     }
                 }
             }
             case "doc" -> {
                 try (var doc = new HWPFDocument(new ByteArrayInputStream(raw));
                     var extractor = new WordExtractor(doc)) {
-                    for (String paragraph : extractor.getParagraphText())
+                    for (String paragraph : extractor.getParagraphText()) {
                         append(parts, "paragraph", paragraph);
+                    }
                 }
             }
             case "md", "txt" -> {
                 String s = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw)).toString();
-                if (s.indexOf('\0') >= 0)
+                if (s.indexOf('\0') >= 0) {
                     throw Problem.bad("TEXT_ENCODING");
+                }
                 append(parts, ext, s);
             }
             default -> append(parts, "media transcript", media.extract(mime, raw));
         }
-        if (parts.isEmpty())
+        if (parts.isEmpty()) {
             throw Problem.bad("NO_EXTRACTABLE_TEXT");
+        }
         return new Parsed(List.copyOf(parts), meta);
     }
 
     private void append(List<Chunk> parts, String where, String value) {
         String text = value.strip();
-        if (text.isEmpty())
+        if (text.isEmpty()) {
             return;
+        }
         // 先脱敏再分块，以免号码被边界截断后漏检；切割点也必须保留完整 Unicode 码点。
         text = InputPrivacy.redact(text, 512 * 1600);
         for (int pos = 0; pos < text.length(); ) {
-            if (parts.size() >= 512)
+            if (parts.size() >= 512) {
                 throw Problem.bad("DOCUMENT_CHUNK_LIMIT");
+            }
             int end = Math.min(pos + 1600, text.length());
-            if (end < text.length() && Character.isHighSurrogate(text.charAt(end - 1)))
+            if (end < text.length() && Character.isHighSurrogate(text.charAt(end - 1))) {
                 end--;
+            }
             parts.add(new Chunk(parts.size() + 1, where, text.substring(pos, end)));
             pos = end;
         }
@@ -172,13 +185,15 @@ public class Documents {
         var hits = new ArrayList<Hit>();
         Set<String> terms = new HashSet<>();
         String q = question.toLowerCase(Locale.ROOT);
-        for (int i = 0; i + 1 < q.length(); i++)
+        for (int i = 0; i + 1 < q.length(); i++) {
             terms.add(q.substring(i, i + 2));
-        for (UUID id : ids)
+        }
+        for (UUID id : ids) {
             for (var chunk : read(tenant, user, id)) {
                 String t = chunk.path("text").asText().toLowerCase(Locale.ROOT);
                 hits.add(new Hit(id, chunk, terms.stream().filter(t::contains).count()));
             }
+        }
         var out = new StringBuilder();
         hits.stream().sorted(Comparator.comparingLong(Hit::score).reversed()).limit(5).forEach(
             h -> out.append("\n[").append(h.id).append('#').append(h.chunk.get("part")).append("] ")

@@ -33,7 +33,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * @author LedgerLens
  * @since 2.0.0
  */
-@SpringBootTest(properties={"ledger.worker-enabled=false", "ledger.product.local-login=true"})
+@SpringBootTest(properties="ledger.worker-enabled=false")
 @AutoConfigureMockMvc
 @ActiveProfiles("demo")
 class PlatformIT {
@@ -92,7 +92,8 @@ class PlatformIT {
     }
 
     @Test void simultaneousRequestsShareOneDurableTicketAndOneAuditEntry() throws Exception {
-        var pool = Executors.newFixedThreadPool(8);
+        var pool = new ThreadPoolExecutor(8, 8, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(16), new ThreadPoolExecutor.AbortPolicy());
         try {
             var jobs = IntStream.range(0,16).<Callable<RunStore.Ticket>>mapToObj(i -> () -> runs.submit(ALICE,"same",question())).toList();
             var result = new ArrayList<RunStore.Ticket>();
@@ -180,13 +181,8 @@ class PlatformIT {
                 .andExpect(jsonPath("$.items").isEmpty());
     }
 
-    @Test void localBrowserLinkCanOnlyBeRedeemedOnce() throws Exception {
+    @Test void sessionRequiresAuthenticatedUser() throws Exception {
         var login = bearer(ALICE,"research ingest");
-        String raw = mvc.perform(post("/v1/session/links").header("Authorization",login)).andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsString();
-        mvc.perform(post("/review/exchange").contentType("application/json").content(raw))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.access_token").exists());
-        mvc.perform(post("/review/exchange").contentType("application/json").content(raw)).andExpect(status().isUnauthorized());
         mvc.perform(get("/v1/session").header("Authorization",login)).andExpect(jsonPath("$.user").value("alice"));
         mvc.perform(get("/v1/session")).andExpect(status().isUnauthorized());
     }

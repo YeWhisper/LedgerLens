@@ -42,18 +42,21 @@ AAA 和 BBB 显示的权重相同，但 AAA 超了 4 分钱，BBB 刚好等于�
 
 ## 从哪里进入
 
-独立的 [Vue 3 前端](frontend/README.md) 使用 Vite 构建，包含持仓复核、研究助手和配置运营。本机开发时，先启动 Vite，再用 `scripts/start-product.ps1 -Role analyst -Vue` 打开研究员工作台。
+前端和服务接入可查阅[接口文档](docs/接口文档.md)，其中包含完整的持仓复核请求、响应以及研究助手断线续读示例。
 
-Windows 本机入口是 [启动澄衡.cmd](启动澄衡.cmd)，依赖 Java 17、PowerShell 7.2+ 及 PostgreSQL 命令行程序。默认地址为 `http://127.0.0.1:8217/`，数据保存在 `%LOCALAPPDATA%/LedgerLens/product`。
+在 IDEA 选择 **LedgerLens 本地**，运行 Spring Boot。后端从 `application.yaml` 读取 PostgreSQL 的连接配置，`accounts` 配置在启动时执行 Flyway 迁移。数据库须可连接。使用命令行时将 Spring 活动配置设为 `accounts,deepseek`。
 
-| 启动器选项 | 打开后的用途 |
+打开 `http://127.0.0.1:8080/` 登录内置工作台。使用独立 [Vue 前端](frontend/README.md) 时打开 `http://127.0.0.1:5173/workbench/`。两个页面都向同一个后端提交用户名和密码。
+
+| 账号 | 权限 |
 | --- | --- |
-| 1 研究员 | 导入估值、提交检查、查看报告，也可以进入研究助手 |
-| 2 复核员 | 查看他人提交的草稿，通过或退回并填写意见 |
-| 3 运营员 | 维护工具、模型、知识和工作流配置 |
-| 4 使用 DeepSeek | 在隐藏输入框输入自己的 API Key，重启本机服务后以研究员身份进入 |
+| `analyst` 研究员 | 导入估值、提交研究、查看报告 |
+| `reviewer` 复核员 | 查看待办，独立通过或退回报告 |
+| `operator` 运营员 | 维护工具、模型、知识和工作流配置 |
 
-没有配置密钥时，本机使用规则模型，也可以完成第一个例子。使用 DeepSeek 时默认模型是 `deepseek-flash`，可用 `DEEPSEEK_MODEL` 修改。首页显示当前复核模型，报告的执行记录保存该次实际使用的模型。本机选角供同一 Windows 用户体验，机构部署通过 OIDC 身份和授权范围分配岗位。[DeepSeek 接入源码](src/main/java/cn/ledgerlens/runtime/DeepSeekModels.java) · [部署与身份配置](docs/部署与接口.md)
+首次启动时，后端为三个岗位各生成一个随机初始密码。研究员的密码保存在运行后端的用户主目录 `.ledgerlens/accounts/analyst.password`，另外两份文件按账号命名。数据库保存 BCrypt 摘要。请分别把初始密码交给对应使用者，保管同目录中的 `signing.pk8`。重启沿用已有账号和签名密钥。
+
+本地运行配置使用 DeepSeek。原先独立 PostgreSQL 实例里的历史业务数据仍在原数据库中；要沿用这些数据，请将 `DB_URL`、`DB_USER`、`DB_PASSWORD` 指向该库。机构部署可继续使用 OIDC 模式。[部署与身份配置](docs/部署与接口.md)
 
 ## 在 IDEA 里找代码
 
@@ -72,7 +75,7 @@ Windows 本机入口是 [启动澄衡.cmd](启动澄衡.cmd)，依赖 Java 17、
 
 | 业务动作 | 代码里发生了什么 |
 | --- | --- |
-| 研究员点「提交检查」 | 页面先导入快照，再携带请求键提交复核任务。相同请求重试时，服务端返回原任务编号。[页面提交](src/main/resources/static/review/import.js) · [ResearchApi](src/main/java/cn/ledgerlens/research/review/ResearchApi.java) |
+| 研究员点「提交检查」 | 页面先导入快照，再携带请求键提交复核任务。相同请求重试时，服务端返回原任务编号。[页面提交](src/main/resources/static/review/import.js) · [ResearchController](src/main/java/cn/ledgerlens/research/review/ResearchController.java) |
 | 后台领取任务 | Worker 领取到期任务并提交领取事务，再调用智能体。多个实例可用 `SKIP LOCKED` 跳过其他实例已锁定的行。[Worker](src/main/java/cn/ledgerlens/research/execution/Worker.java) · [WorkQueue](src/main/java/cn/ledgerlens/research/execution/WorkQueue.java) |
 | 智能体检查持仓 | `AgentEngine` 向 AgentScope Java 2.0.5 的 `HarnessAgent` 注册本次快照的工具。工作台要求市值汇总和集中度结果齐全，才能生成待复核草稿。[投研入口](src/main/java/cn/ledgerlens/research/execution/AgentEngine.java) · [Harness 配置](src/main/java/cn/ledgerlens/runtime/FinancialHarness.java) |
 | 复核员打开报告 | 服务端按租户和访问权限读取持仓与事件。审批时校验复核人与提交人、草稿状态，并在同一事务里写入结论和意见。[报告详情](src/main/java/cn/ledgerlens/research/review/ReviewWorkspace.java) · [审批事务](src/main/java/cn/ledgerlens/research/review/RunStore.java) |
@@ -81,7 +84,7 @@ Windows 本机入口是 [启动澄衡.cmd](启动澄衡.cmd)，依赖 Java 17、
 
 ## 生产环境里怎样处理拥塞和故障
 
-- **并发调用模型。** 持仓检查和研究助手在 AgentScope 的 `onModelCall` 中间件中共用一份并发额度。意图分类、会话摘要等直接调用模型的路径也使用这份额度。一个实例默认最多同时执行 8 个模型调用，满额时立即拒绝本次调用。流结束、异常或取消都会释放额度。独立应用通过 `MODEL_MAX_CONCURRENT_CALLS` 设置上限。Starter 宿主使用 `ledger.model.max-concurrent-calls`。部署多个实例时要按供应商的总额度分配，每个实例独立计数。[模型并发中间件](src/main/java/cn/ledgerlens/runtime/ModelCallLimiter.java)
+- **并发调用模型。** 持仓检查和研究助手在 AgentScope 的 `onModelCall` 中间件中共用一份并发额度。意图分类和会话摘要通过独立的 Harness 会话使用同一份额度。标准复核包在本地调度工具，无需占用外部模型额度。一个实例默认最多同时执行 8 个模型调用，满额时立即拒绝本次调用。流结束、异常或取消都会释放额度。独立应用通过 `MODEL_MAX_CONCURRENT_CALLS` 设置上限。Starter 宿主使用 `ledger.model.max-concurrent-calls`。部署多个实例时要按供应商的总额度分配，每个实例独立计数。[模型并发中间件](src/main/java/cn/ledgerlens/runtime/ModelCallLimiter.java)
 - **实例中断或模型失败。** 投研 Worker 领取任务时得到租约和尝试编号，写回时再次校验。实例中断后任务可由其他实例接管，旧实例无法覆盖新结果。模型调用失败走有上限的重试，最多三次。持续过载时任务可能进入失败状态。工作流网关为在途任务续租，单个任务的数据库续租异常不会中断本轮其他任务的续租。[投研队列](src/main/java/cn/ledgerlens/research/execution/WorkQueue.java) · [网关 Worker](src/main/java/cn/ledgerlens/gateway/execution/PlatformWorker.java)
 - **频繁查看进度。** 读取投研时间线时，数据库在同一条查询中校验租户与报告归属，只返回事件列。页面反复读取进度时，可省去为鉴权而读取和反序列化整份报告的开销。[时间线查询](src/main/java/cn/ledgerlens/research/review/RunStore.java)
 

@@ -27,8 +27,9 @@ public final class IntentPipeline {
         if (config.path("ner").asBoolean(true)) {
             ENTITIES.forEach((key, p) -> {
                 var m = p.matcher(question);
-                if (m.find())
+                if (m.find()) {
                     entities.put(key, m.group());
+                }
             });
             Data.fields(config.path("dictionary")).entrySet().stream().filter(e -> question.contains(e.getKey()))
                 .max(Comparator.comparingInt(e -> e.getKey().length())).ifPresent(e -> {
@@ -42,12 +43,14 @@ public final class IntentPipeline {
                 query = query.replace("它", ref).replace("那家", ref);
                 previous.forEach(entities::putIfAbsent);
             }
-            for (var entry : Data.fields(config.path("synonyms")).entrySet())
+            for (var entry : Data.fields(config.path("synonyms")).entrySet()) {
                 query = query.replace(entry.getKey(), entry.getValue().asText());
+            }
             if (config.path("llmRewrite").asBoolean(false)) {
                 String normalized = ask.apply("基于原问题改写歧义，保留事实与金融实体，仅返回问题正文。", query);
-                if (!normalized.isBlank())
+                if (!normalized.isBlank()) {
                     query = Data.cut(normalized, 4000);
+                }
             }
         }
         var leaves = new ArrayList<Leaf>();
@@ -58,16 +61,18 @@ public final class IntentPipeline {
             if (config.path("llmClassify").asBoolean(false) && !leaves.isEmpty()) {
                 String label = ask.apply("只返回最匹配的意图 ID；无匹配返回 NONE：" + Data.json(leaves), query).strip();
                 winner = leaves.stream().filter(l -> l.id.equals(label)).findFirst().orElse(null);
-                if (winner != null)
+                if (winner != null) {
                     method = "MODEL_TREE";
+                }
             }
             if (winner == null) {
                 final String rewritten = query;
                 winner = leaves.stream().filter(l -> l.terms.stream().anyMatch(rewritten::contains)).max(
                     Comparator.comparingInt(Leaf::priority)
-                        .thenComparingInt(l -> (int)l.terms.stream().filter(rewritten::contains).count())).orElse(null);
-                if (winner != null)
+                        .thenComparingInt(l -> (int) l.terms.stream().filter(rewritten::contains).count())).orElse(null);
+                if (winner != null) {
                     method = "RULE_TREE";
+                }
             }
         }
         return new Route(query, Map.copyOf(entities), winner == null ? "unclassified" : winner.id, method,
@@ -75,18 +80,21 @@ public final class IntentPipeline {
     }
 
     private static void flatten(JsonNode nodes, String parent, List<String> inherited, int depth, List<Leaf> out) {
-        if (depth > 8 || nodes.size() > 128 || out.size() > 256)
+        if (depth > 8 || nodes.size() > 128 || out.size() > 256) {
             throw Data.bad("INTENT_TREE_LIMIT");
+        }
         for (var node : nodes) {
             String id = node.path("id").asText();
-            if (!id.matches("[a-zA-Z0-9_-]{1,64}"))
+            if (!id.matches("[a-zA-Z0-9_-]{1,64}")) {
                 throw Data.bad("INVALID_INTENT_ID");
+            }
             String path = parent.isEmpty() ? id : parent + "." + id;
             var terms = new ArrayList<>(inherited);
             terms.addAll(Data.strings(node.path("terms")));
-            if (node.path("skills").size() > 0)
+            if (node.path("skills").size() > 0) {
                 out.add(new Leaf(path, List.copyOf(terms), Data.strings(node.path("skills")),
                     node.path("priority").asInt()));
+            }
             flatten(node.path("children"), path, terms, depth + 1, out);
         }
     }

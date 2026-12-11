@@ -19,16 +19,19 @@ public final class ApiSchema {
     }
 
     public static JsonNode resolve(JsonNode def) {
-        if (!def.has("openapiDocument"))
+        if (!def.has("openapiDocument")) {
             return def;
+        }
         JsonNode paths = def.path("openapiDocument").path("paths");
-        for (var e : Data.fields(paths).entrySet())
+        for (var e : Data.fields(paths).entrySet()) {
             for (String verb : List.of("get", "post")) {
                 JsonNode op = e.getValue().path(verb);
-                if (!op.isObject() || !def.path("operation").asText().equals(op.path("operationId").asText()))
+                if (!op.isObject() || !def.path("operation").asText().equals(op.path("operationId").asText())) {
                     continue;
-                if (e.getKey().contains("{"))
+                }
+                if (e.getKey().contains("{")) {
                     throw Data.bad("FIXED_API_PATH_REQUIRED");
+                }
                 ObjectNode bound = def.deepCopy();
                 bound.put("path", e.getKey());
                 bound.put("method", verb.toUpperCase(Locale.ROOT));
@@ -36,31 +39,38 @@ public final class ApiSchema {
                     var schema = Data.JSON.createObjectNode().put("type", "object").put("additionalProperties", false);
                     var properties = schema.putObject("properties");
                     var required = schema.putArray("required");
-                    for (var source : List.of(e.getValue().path("parameters"), op.path("parameters")))
+                    for (var source : List.of(e.getValue().path("parameters"), op.path("parameters"))) {
                         for (var p : source) {
-                            if (!"query".equals(p.path("in").asText()))
+                            if (!"query".equals(p.path("in").asText())) {
                                 throw Data.bad("ONLY_QUERY_PARAMETERS_SUPPORTED");
+                            }
                             properties.set(p.path("name").asText(), p.path("schema"));
-                            if (p.path("required").asBoolean())
+                            if (p.path("required").asBoolean()) {
                                 required.add(p.path("name").asText());
+                            }
                         }
+                    }
                     bound.set("inputSchema", schema);
                 } else {
                     var schema = op.at("/requestBody/content/application~1json/schema");
-                    if (!schema.isObject())
+                    if (!schema.isObject()) {
                         throw Data.bad("JSON_BODY_SCHEMA_REQUIRED");
+                    }
                     if (schema.has("$ref")) {
                         String ref = schema.get("$ref").asText();
-                        if (!ref.startsWith("#/components/schemas/"))
+                        if (!ref.startsWith("#/components/schemas/")) {
                             throw Data.bad("LOCAL_BODY_SCHEMA_REQUIRED");
+                        }
                         schema = def.path("openapiDocument").at(ref.substring(1));
-                        if (!schema.isObject())
+                        if (!schema.isObject()) {
                             throw Data.bad("OPENAPI_SCHEMA_MISSING");
+                        }
                     }
                     bound.set("inputSchema", schema);
                 }
                 return bound;
             }
+        }
         throw Data.bad("OPENAPI_OPERATION_MISSING");
     }
 }

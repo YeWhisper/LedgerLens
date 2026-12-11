@@ -31,7 +31,7 @@ public class WorkQueue {
         this.store = store;
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public Optional<Job> claim() {
         // SKIP LOCKED 使其他进程跳过正在领取的行。事务在模型调用前提交，不长时间占用连接。
         var picks = db.query("""
@@ -50,8 +50,9 @@ public class WorkQueue {
                 rs.getString("question"), workflow == null ? null : Workflow.valueOf(workflow),
                 json.read(rs.getString("payload"), Snapshot.class), attempts + 1);
         });
-        if (picks.isEmpty())
+        if (picks.isEmpty()) {
             return Optional.empty();
+        }
         Job job = picks.get(0);
         if (job.attempt() > MAX_ATTEMPTS) {
             db.update("UPDATE research_run SET status='FAILED',lease_until=NULL WHERE id=?", job.id());
@@ -65,33 +66,36 @@ public class WorkQueue {
         return Optional.of(job);
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public boolean finish(Job job, AgentEngine.Output out) {
         // attempts 充当 fencing token。租约超时或被第二个 worker 接管后，旧 worker 的结果写不进去。
         int changed = db.update("""
             UPDATE research_run SET status=?,result=?::jsonb,lease_until=NULL
             WHERE id=? AND status='RUNNING' AND attempts=? AND lease_until>clock_timestamp()
             """, out.state(), json.write(out.report()), job.id(), job.attempt());
-        if (changed == 0)
+        if (changed == 0) {
             return false;
-        for (String tool : out.tools())
+        }
+        for (String tool : out.tools()) {
             store.event(job.id(), "TOOL_EXECUTED", "agent", tool);
-        String route = out.model() == null ? "workflow=" + job.workflow()
-            : "runtime=HarnessAgent, model=" + out.model() + ", transcriptEntries=" + out.transcriptEntries();
-        store.event(job.id(), out.state(), "system", route + ", policy=dispatch-v1");
+        }
+        String route = out.model() == null ? "workflow=" + job.workflow() : "model=" + out.model();
+        store.event(job.id(), out.state(), "system", "runtime=HarnessAgent, " + route
+            + ", transcriptEntries=" + out.transcriptEntries() + ", policy=dispatch-v1");
         return true;
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void fail(Job job) {
         boolean last = job.attempt() >= MAX_ATTEMPTS;
         int changed = db.update("""
             UPDATE research_run SET status=?,lease_until=NULL,available_at=now()+(? * interval '1 second')
             WHERE id=? AND status='RUNNING' AND attempts=? AND lease_until>clock_timestamp()
             """, last ? "FAILED" : "QUEUED", 2 * job.attempt(), job.id(), job.attempt());
-        if (changed == 1)
+        if (changed == 1) {
             store.event(job.id(), last ? "FAILED" : "RETRY_SCHEDULED", "system",
                 "EXECUTION_ERROR attempt=" + job.attempt());
+        }
     }
 
     /**

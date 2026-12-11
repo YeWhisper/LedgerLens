@@ -11,7 +11,13 @@ import java.util.Map;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 /**
  * 提供资产编辑、版本查询、试跑、发布以及稳定技能目录的 HTTP 接口。
@@ -21,11 +27,11 @@ import org.springframework.web.bind.annotation.*;
  */
 @RestController
 @RequestMapping("/v1/ops")
-class OpsApi {
+class OpsController {
     private final AssetService assets;
     private final ObjectMapper json;
 
-    OpsApi(AssetService assets, ObjectMapper json) {
+    OpsController(AssetService assets, ObjectMapper json) {
         this.assets = assets;
         this.json = json;
     }
@@ -64,8 +70,9 @@ class OpsApi {
         String t = tenant(jwt);
         var input = cmd.input() == null ? json.createObjectNode() : cmd.input();
         var draft = assets.preview(t, kind, key, jwt.getName(), cmd.version(), input);
-        if (cmd.baseline() == null)
+        if (cmd.baseline() == null) {
             return Map.of("selected", draft);
+        }
         var before = assets.preview(t, kind, key, jwt.getName(), cmd.baseline(), input);
         return Map.of("selected", draft, "baseline", before, "changed", !draft.output().equals(before.output()));
     }
@@ -80,8 +87,9 @@ class OpsApi {
         byte[] bytes = json.writeValueAsBytes(value);
         String tag =
             "\"" + HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)) + "\"";
-        if (tag.equals(match))
+        if (tag.equals(match)) {
             return ResponseEntity.status(304).eTag(tag).build();
+        }
         return ResponseEntity.ok().eTag(tag).contentType(MediaType.APPLICATION_JSON)
             .body(new String(bytes, StandardCharsets.UTF_8));
     }

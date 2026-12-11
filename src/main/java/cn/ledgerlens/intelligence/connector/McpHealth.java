@@ -35,8 +35,9 @@ class McpHealth {
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         var scopes = new TreeSet<String>();
         auth.getAuthorities().forEach(a -> {
-            if (a.getAuthority().startsWith("SCOPE_"))
+            if (a.getAuthority().startsWith("SCOPE_")) {
                 scopes.add(a.getAuthority().substring(6));
+            }
         });
         tools.probe(tool, new IntelligenceService.Caller(tenant, auth.getName(), scopes, "operations"));
         return Map.of("tool", key, "status", "AVAILABLE");

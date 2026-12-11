@@ -1,5 +1,6 @@
 package cn.ledgerlens.ops.distribution;
 
+import cn.ledgerlens.observability.FailureLog;
 import cn.ledgerlens.ops.asset.AssetService;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -12,8 +13,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.TreeMap;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -31,7 +30,7 @@ import org.springframework.stereotype.Component;
 @Component
 @ConditionalOnProperty(name = "ledger.ops.hub-enabled", havingValue = "true")
 class SkillsHubClient {
-    private static final Logger LOG = LoggerFactory.getLogger(SkillsHubClient.class);
+    private final Object refreshLock = new Object();
     private final HttpClient http;
     private final AssetService service;
     private final ObjectMapper json;
@@ -50,8 +49,9 @@ class SkillsHubClient {
 
     SkillsHubClient(AssetService service, ObjectMapper json, URI uri, String token, String tenant, HttpClient http) {
         if (!"https".equals(
-            uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null || token.isBlank() || tenant.isBlank())
+            uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null || token.isBlank() || tenant.isBlank()) {
             throw new IllegalArgumentException("Invalid SkillsHub deployment settings");
+        }
         this.service = service;
         this.json = json;
         this.uri = uri;
@@ -67,34 +67,41 @@ class SkillsHubClient {
 
     @Scheduled(initialDelayString = "${ledger.ops.hub-poll-ms:30000}",
         fixedDelayString = "${ledger.ops.hub-poll-ms:30000}")
-    synchronized void refresh() {
-        var builder =
-            HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(8)).header("Authorization", "Bearer " + token).GET();
-        if (etag != null)
-            builder.header("If-None-Match", etag);
-        try {
-            HttpResponse<InputStream> response = http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
-            try (var in = response.body()) {
-                if (response.statusCode() == 304)
-                    return;
-                if (response.statusCode() != 200)
-                    throw new IOException("Unexpected upstream status");
-                byte[] body = in.readNBytes(1_048_577);
-                if (body.length > 1_048_576)
-                    throw new IOException("Oversize manifest");
-                var manifest = json.readTree(body);
-                if (!tenant.equals(manifest.path("tenant").asText()) || !manifest.path("skills").isObject())
-                    throw new IOException("Invalid manifest");
-                var skills = new TreeMap<String, JsonNode>();
-                manifest.path("skills").fields().forEachRemaining(e -> skills.put(e.getKey(), e.getValue()));
-                service.applyHub(tenant, skills);
-                etag = response.headers().firstValue("ETag").orElse(null);
+    void refresh() {
+        synchronized (refreshLock) {
+            var builder =
+                HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(8)).header("Authorization", "Bearer " + token).GET();
+            if (etag != null) {
+                builder.header("If-None-Match", etag);
             }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (Exception e) {
-            LOG.warn("SkillsHub refresh failed ({}); last published catalog remains available",
-                e.getClass().getSimpleName());
+            try {
+                HttpResponse<InputStream> response = http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+                try (var in = response.body()) {
+                    if (response.statusCode() == 304) {
+                        return;
+                    }
+                    if (response.statusCode() != 200) {
+                        throw new IOException("Unexpected upstream status");
+                    }
+                    byte[] body = in.readNBytes(1_048_577);
+                    if (body.length > 1_048_576) {
+                        throw new IOException("Oversize manifest");
+                    }
+                    var manifest = json.readTree(body);
+                    if (!tenant.equals(manifest.path("tenant").asText()) || !manifest.path("skills").isObject()) {
+                        throw new IOException("Invalid manifest");
+                    }
+                    var skills = new TreeMap<String, JsonNode>();
+                    manifest.path("skills").properties().forEach(e -> skills.put(e.getKey(), e.getValue()));
+                    service.applyHub(tenant, skills);
+                    etag = response.headers().firstValue("ETag").orElse(null);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                FailureLog.warn(SkillsHubClient.class, e, "SkillsHub refresh interrupted");
+            } catch (Exception e) {
+                FailureLog.warn(SkillsHubClient.class, e, "SkillsHub refresh failed, using the last published catalog");
+            }
         }
     }
 }

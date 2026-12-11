@@ -2,7 +2,7 @@
 // 根组件只管理身份和导航。各业务页在退出或切换账号时卸载，一并清理轮询和事件流。
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
 import { api, clearToken, readToken, saveToken } from './shared/http.js'
-import { acceptCallback, beginLogin } from './session/login.js'
+import { acceptCallback, beginLogin, loginWithPassword } from './session/login.js'
 
 const pages = [
   { id: 'review', name: '持仓复核', scopes: ['research', 'review'], view: defineAsyncComponent(() => import('./review/ReviewPage.vue')) },
@@ -12,6 +12,8 @@ const pages = [
 const user = ref(null)
 const config = ref({})
 const token = ref('')
+const username = ref('')
+const password = ref('')
 const loading = ref(true)
 const error = ref('')
 const route = ref('')
@@ -22,14 +24,16 @@ function logout() { clearToken(); user.value = null; token.value = ''; error.val
 function expired() { logout(); error.value = '登录已过期，请重新登录。' }
 
 async function connect() {
-  if (!token.value.trim() || loading.value) return
+  if (loading.value) return
   loading.value = true
   error.value = ''
-  saveToken(token.value.trim())
-  token.value = ''
-  try { user.value = await api('/v1/session') }
+  try {
+    if (config.value.passwordLogin) await loginWithPassword(username.value.trim(), password.value)
+    else saveToken(token.value.trim())
+    user.value = await api('/v1/session')
+  }
   catch (failure) { clearToken(); error.value = failure.message }
-  finally { loading.value = false }
+  finally { password.value = ''; token.value = ''; loading.value = false }
 }
 
 async function sso() {
@@ -72,12 +76,16 @@ onUnmounted(() => {
       </div>
     </aside>
     <main class="login">
-      <h2>登录工作台</h2><p class="muted">使用机构账号或当前租户的访问令牌。</p>
+      <h2>登录工作台</h2>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
       <button v-if="config.clientId" class="primary" :disabled="loading" @click="sso">使用机构账号登录</button>
       <form class="stack" @submit.prevent="connect">
-        <label>访问令牌<input v-model="token" type="password" autocomplete="off" required placeholder="粘贴访问令牌"></label>
-        <button :disabled="loading || !token.trim()" :class="config.clientId ? '' : 'primary'">{{ loading ? '正在连接…' : '进入工作台' }}</button>
+        <template v-if="config.passwordLogin">
+          <label>账号<input v-model="username" name="username" autocomplete="username" maxlength="120" required></label>
+          <label>密码<input v-model="password" name="password" type="password" autocomplete="current-password" required></label>
+        </template>
+        <label v-else>访问令牌<input v-model="token" type="password" autocomplete="off" required placeholder="粘贴访问令牌"></label>
+        <button :disabled="loading" :class="config.clientId ? '' : 'primary'">{{ loading ? '正在连接…' : '进入工作台' }}</button>
       </form>
     </main>
   </div>

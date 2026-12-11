@@ -3,8 +3,12 @@ package cn.ledgerlens.research.review;
 import cn.ledgerlens.shared.InputPrivacy;
 import cn.ledgerlens.shared.JsonCodec;
 import cn.ledgerlens.shared.Problem;
-
 import com.fasterxml.jackson.databind.JsonNode;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -13,10 +17,6 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import static cn.ledgerlens.research.Domain.*;
 
@@ -36,30 +36,37 @@ public class RunStore {
         this.json = json;
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public Ticket submit(Actor actor, String key, Question question) {
-        if (!key.matches("[A-Za-z0-9._:-]{1,96}"))
+        if (!key.matches("[A-Za-z0-9._:-]{1,96}")) {
             throw Problem.bad("INVALID_REQUEST_KEY");
+        }
         question.validateContext();
         String digest = fingerprint(json.write(question));
         // 锁覆盖“查重、容量检查、入队”整个事务。多副本同时受理也不会透支同一租户的队列配额。
+        // 获取事务级排他咨询锁
+        // 一旦获取成功，会一直持有到当前事务提交（COMMIT）或回滚（ROLLBACK）时自动释放，
+        // 无需手动解锁。在锁被释放前，其他尝试获取同一个 key 排他锁的事务将会阻塞等待。
         db.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 17))", rs -> {
         }, actor.tenant());
         var existing = db.query("""
             SELECT id,request_hash FROM research_run WHERE tenant=? AND owner_id=? AND request_key=?
             """, (rs, n) -> {
-            if (!digest.equals(rs.getString(2)))
+            if (!digest.equals(rs.getString(2))) {
                 throw Problem.conflict("KEY_REUSED_WITH_DIFFERENT_INPUT");
+            }
             return new Ticket(rs.getObject(1, UUID.class), true);
         }, actor.tenant(), actor.subject(), key);
-        if (!existing.isEmpty())
+        if (!existing.isEmpty()) {
             return existing.get(0);
+        }
         UUID snapshot = resolveSnapshot(actor, question);
         int active = db.queryForObject("""
             SELECT count(*) FROM research_run WHERE tenant=? AND status IN ('QUEUED','RUNNING')
             """, Integer.class, actor.tenant());
-        if (active >= 100)
+        if (active >= 100) {
             throw new Problem(HttpStatus.TOO_MANY_REQUESTS, "TENANT_QUEUE_FULL");
+        }
         UUID id = UUID.randomUUID();
         db.update("""
                 INSERT INTO research_run(id,tenant,owner_id,request_key,request_hash,snapshot_id,parent_id,question,workflow,status)
@@ -103,10 +110,12 @@ public class RunStore {
     }
 
     List<Pending> pending(Actor actor, UUID after, int limit) {
-        if (!actor.reviewer())
+        if (!actor.reviewer()) {
             throw new Problem(HttpStatus.FORBIDDEN, "REVIEW_SCOPE_REQUIRED");
-        if (limit < 1 || limit > 100)
+        }
+        if (limit < 1 || limit > 100) {
             throw Problem.bad("INVALID_PAGE_SIZE");
+        }
         return db.query("""
                 SELECT id,owner_id,created_at FROM research_run
                 WHERE tenant=? AND status='DRAFT' AND owner_id<>?
@@ -125,8 +134,12 @@ public class RunStore {
             WHERE r.id = ? AND r.tenant = ? AND (r.owner_id = ? OR ?)
             ORDER BY e.seq
             """, rs -> {
-                if (!rs.next()) throw Problem.missing();
-                if (rs.getObject("seq") == null) return List.<Event>of();
+                if (!rs.next()) {
+                    throw Problem.missing();
+                }
+                if (rs.getObject("seq") == null) {
+                    return List.<Event>of();
+                }
                 var events = new ArrayList<Event>();
                 do {
                     events.add(new Event(rs.getLong("seq"), rs.getTimestamp("at").toInstant(),
@@ -136,7 +149,7 @@ public class RunStore {
             }, id, actor.tenant(), actor.subject(), actor.reviewer());
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public View review(Actor actor, UUID id, Review review) {
         View run = view(actor, id);
         if (!actor.reviewer() || actor.subject().equals(run.owner())) {
@@ -144,8 +157,9 @@ public class RunStore {
         }
         String state = review.decision() == Decision.APPROVE ? "APPROVED" : "REJECTED";
         if (db.update("UPDATE research_run SET status=? WHERE id=? AND tenant=? AND status='DRAFT'", state, id,
-            actor.tenant()) == 0)
+            actor.tenant()) == 0) {
             throw Problem.conflict("REPORT_NOT_IN_REVIEW");
+        }
         event(id, state, actor.subject(), InputPrivacy.redact(review.reason(), 300));
         return view(actor, id);
     }

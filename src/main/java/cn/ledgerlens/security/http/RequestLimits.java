@@ -38,12 +38,14 @@ class RequestLimits extends RequestBodyAdviceAdapter {
     @Override
     public HttpInputMessage beforeBodyRead(HttpInputMessage msg, MethodParameter p, Type t,
         Class<? extends HttpMessageConverter<?>> c) throws IOException {
-        if (msg.getHeaders().getContentLength() > MAX_BYTES)
+        if (msg.getHeaders().getContentLength() > MAX_BYTES) {
             throw tooLarge();
+        }
         // 流式传输可以省略 Content-Length，因此反序列化前还需限制实际字节数。
         byte[] bytes = msg.getBody().readNBytes(MAX_BYTES + 1);
-        if (bytes.length > MAX_BYTES)
+        if (bytes.length > MAX_BYTES) {
             throw tooLarge();
+        }
         return new HttpInputMessage() {
             @Override
             public InputStream getBody() {

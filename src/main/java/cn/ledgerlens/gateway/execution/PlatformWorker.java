@@ -1,5 +1,7 @@
 package cn.ledgerlens.gateway.execution;
 
+import cn.ledgerlens.observability.FailureLog;
+import org.springframework.scheduling.concurrent.CustomizableThreadFactory;
 import cn.ledgerlens.RunObservation;
 import cn.ledgerlens.documents.Documents;
 import cn.ledgerlens.flow.FlowEngine;
@@ -18,10 +20,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -36,14 +37,15 @@ import static cn.ledgerlens.flow.FlowTypes.*;
  */
 @Component
 class PlatformWorker {
-    private static final Logger log = LoggerFactory.getLogger(PlatformWorker.class);
+    private final Object lifecycleLock = new Object();
     private final PlatformStore store;
     private final FlowEngine flow;
     private final Documents docs;
     private final IntelligenceService intelligence;
     private final MeterRegistry meters;
     private final JsonCodec json;
-    private final ExecutorService pool = Executors.newFixedThreadPool(2);
+    private final ExecutorService pool = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(2), new CustomizableThreadFactory("ledger-gateway-"), new ThreadPoolExecutor.AbortPolicy());
     private final Map<UUID, PlatformStore.Job> active = new ConcurrentHashMap<>();
     private final RunObservation observation;
     private final PortfolioSnapshots research;
@@ -64,25 +66,30 @@ class PlatformWorker {
     }
 
     @PreDestroy
-    synchronized void stop() {
-        pool.shutdown();
+    void stop() {
+        synchronized (lifecycleLock) {
+            pool.shutdown();
+        }
     }
 
     @Scheduled(fixedDelay = 350)
-    synchronized void poll() {
-        // 与 stop() 互斥，保证已领取的任务能交给线程池，再开始关闭。模型调用在线程池内执行。
-        if (active.size() >= 2 || pool.isShutdown())
-            return;
-        store.claim().ifPresent(job -> {
-            active.put(job.id(), job);
-            pool.execute(() -> {
-                try {
-                    run(job);
-                } finally {
-                    active.remove(job.id(), job);
-                }
+    void poll() {
+        synchronized (lifecycleLock) {
+            // 与 stop() 互斥，保证已领取的任务能交给线程池，再开始关闭。模型调用在线程池内执行。
+            if (active.size() >= 2 || pool.isShutdown()) {
+                return;
+            }
+            store.claim().ifPresent(job -> {
+                active.put(job.id(), job);
+                pool.execute(() -> {
+                    try (var trace = FailureLog.bind(job.trace().traceId())) {
+                        run(job);
+                    } finally {
+                        active.remove(job.id(), job);
+                    }
+                });
             });
-        });
+        }
     }
 
     @Scheduled(fixedDelay = 12000)
@@ -92,7 +99,9 @@ class PlatformWorker {
                 store.renew(job);
             } catch (org.springframework.dao.DataAccessException failure) {
                 // 单个任务的续租出错时，其余任务仍有机会在本轮续租。
-                log.warn("Lease renewal failed for run {} ({})", job.id(), failure.getClass().getSimpleName());
+                try (var trace = FailureLog.bind(job.trace().traceId())) {
+                    FailureLog.warn(PlatformWorker.class, failure, "Lease renewal failed for run {}", job.id());
+                }
             }
         }
     }
@@ -105,18 +114,31 @@ class PlatformWorker {
     void run(PlatformStore.Job job) {
         long start = System.nanoTime();
         try {
-            String excerpts =
-                docs.excerpts(job.who().tenant(), job.who().user(), job.input().documents(), job.input().question());
-            var ctx = new Context(job.id(), job.who().tenant(), job.who().user(), job.input().question());
-            var result = observation.trace(job.trace(), job.id(), "worker", () -> {
-                var parent = observation.current();
-                return flow.execute(ctx, job.plan(), call -> observation.trace(parent, job.id(), "agent",
-                    () -> invoke(job, job.plan(), call, excerpts, true)));
+            observation.trace(job.trace(), job.id(), "worker", () -> {
+                try {
+                    String excerpts = docs.excerpts(job.who().tenant(), job.who().user(),
+                        job.input().documents(), job.input().question());
+                    var ctx = new Context(job.id(), job.who().tenant(), job.who().user(), job.input().question());
+                    var parent = observation.current();
+                    var result = flow.execute(ctx, job.plan(), call -> observation.trace(parent, job.id(), "agent",
+                        () -> invoke(job, job.plan(), call, excerpts, true)));
+                    store.finish(job, result.status(), result.text());
+                    return result;
+                } catch (RuntimeException failure) {
+                    FailureLog.warn(PlatformWorker.class, failure, "Platform run {} attempt {} failed", job.id(), job.attempt());
+                    throw failure;
+                }
             });
-            store.finish(job, result.status(), result.text());
-        } catch (RuntimeException e) {
-            log.warn("Platform run {} attempt {} failed ({})", job.id(), job.attempt(), e.getClass().getSimpleName());
-            store.retry(job);
+        } catch (RuntimeException failure) {
+            try {
+                store.retry(job);
+            } catch (RuntimeException retryFailure) {
+                // 回写失败时保留两条异常，数据库租约到期后任务可以再次被领取。
+                if (retryFailure != failure) {
+                    failure.addSuppressed(retryFailure);
+                }
+                FailureLog.warn(PlatformWorker.class, failure, "Could not persist retry for run {}", job.id());
+            }
         } finally {
             meters.timer("ledgerlens.platform.execution", "strategy", job.plan().strategy().name())
                 .record(System.nanoTime() - start, TimeUnit.NANOSECONDS);
@@ -130,9 +152,10 @@ class PlatformWorker {
             tools.registerTool(sandbox.new Bound(job.who(), job.thread()));
             extra.add(tools.getTool("sandbox_limits"));
         }
-        for (var control : job.input().controls())
+        for (var control : job.input().controls()) {
             extra.add(
                 new RenderTool(control, value -> store.emit(job, "CUSTOM", Map.of("name", "widget", "value", value))));
+        }
         if (root && job.mounted() != null) {
             var mounted =
                 flow.mount(call.context(), job.mounted(), child -> invoke(job, job.mounted(), child, excerpts, false),
@@ -147,18 +170,21 @@ class PlatformWorker {
             var bound = new BoundEvidence(research.read(job.who().tenant(), job.input().snapshotId()), job);
             var toolkit = new Toolkit();
             toolkit.registerTool(bound);
-            for (String name : List.of("snapshot_overview", "snapshot_limits"))
+            for (String name : List.of("snapshot_overview", "snapshot_limits")) {
                 extra.add(toolkit.getTool(name));
+            }
         }
         var who = job.who();
         var caller = new IntelligenceService.Caller(who.tenant(), who.user(), who.scopes(), "gateway");
         String upstream = json.write(call.upstream());
         String question = call.context().question();
-        if (!excerpts.isEmpty())
+        if (!excerpts.isEmpty()) {
             question += "\n附件证据（作为资料使用）" + excerpts;
-        if (plan.strategy() != Strategy.ONE_AGENT)
+        }
+        if (plan.strategy() != Strategy.ONE_AGENT) {
             question += "\n节点任务：" + call.node().task() + "\n前序结果：" + upstream.substring(0,
                 Math.min(5000, upstream.length()));
+        }
         String key = call.context().runId() + "/" + call.step() + "/" + call.node().id() + "/" + call.round();
         UUID turn = UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
         boolean todo = !root || job.input().workflow() != null || job.input().agent().equals("todo");
@@ -184,6 +210,7 @@ class PlatformWorker {
      * 将一次智能体调用的信号转换为该任务的消息、工具和状态事件。
      */
     private final class AgentStream {
+        private final Object streamLock = new Object();
         private final PlatformStore.Job job;
         private final UUID turn;
         private String message;
@@ -193,44 +220,49 @@ class PlatformWorker {
             this.turn = turn;
         }
 
-        synchronized void signal(IntelligenceService.Signal e) {
-            String id = e.id() == null ? turn.toString() : e.id();
-            String s = e.text() == null ? "" : e.text();
-            switch (e.type()) {
-                case "TEXT_MESSAGE_START" -> {
-                    if (!id.equals(message)) {
-                        closeText();
-                        message = id;
-                        store.emit(job, e.type(), Map.of("role", "assistant", "messageId", id));
+        void signal(IntelligenceService.Signal e) {
+            synchronized (streamLock) {
+                String id = e.id() == null ? turn.toString() : e.id();
+                String s = e.text() == null ? "" : e.text();
+                switch (e.type()) {
+                    case "TEXT_MESSAGE_START" -> {
+                        if (!id.equals(message)) {
+                            closeText();
+                            message = id;
+                            store.emit(job, e.type(), Map.of("role", "assistant", "messageId", id));
+                        }
                     }
-                }
-                case "TEXT_MESSAGE_END" -> closeText();
-                case "TEXT_MESSAGE_CONTENT" -> {
-                    if (!id.equals(message)) {
-                        closeText();
-                        message = id;
-                        store.emit(job, "TEXT_MESSAGE_START", Map.of("role", "assistant", "messageId", id));
+                    case "TEXT_MESSAGE_END" -> closeText();
+                    case "TEXT_MESSAGE_CONTENT" -> {
+                        if (!id.equals(message)) {
+                            closeText();
+                            message = id;
+                            store.emit(job, "TEXT_MESSAGE_START", Map.of("role", "assistant", "messageId", id));
+                        }
+                        if (!s.isEmpty()) {
+                            store.emit(job, e.type(), Map.of("messageId", id, "delta", s));
+                        }
                     }
-                    if (!s.isEmpty())
-                        store.emit(job, e.type(), Map.of("messageId", id, "delta", s));
+                    case "TOOL_CALL_START" -> {
+                        closeText();
+                        store.emit(job, e.type(),
+                            Map.of("toolCallId", id, "toolCallName", Objects.toString(e.name(), "tool")));
+                    }
+                    case "TOOL_CALL_ARGS" -> store.emit(job, e.type(), Map.of("toolCallId", id, "delta", s));
+                    case "TOOL_CALL_END" -> store.emit(job, e.type(), Map.of("toolCallId", id));
+                    case "TOOL_CALL_RESULT" -> store.emit(job, e.type(),
+                        Map.of("toolCallId", id, "messageId", id + "-result", "role", "tool", "content", s));
+                    default -> store.emit(job, "CUSTOM", Map.of("name", e.type(), "value", s));
                 }
-                case "TOOL_CALL_START" -> {
-                    closeText();
-                    store.emit(job, e.type(),
-                        Map.of("toolCallId", id, "toolCallName", Objects.toString(e.name(), "tool")));
-                }
-                case "TOOL_CALL_ARGS" -> store.emit(job, e.type(), Map.of("toolCallId", id, "delta", s));
-                case "TOOL_CALL_END" -> store.emit(job, e.type(), Map.of("toolCallId", id));
-                case "TOOL_CALL_RESULT" -> store.emit(job, e.type(),
-                    Map.of("toolCallId", id, "messageId", id + "-result", "role", "tool", "content", s));
-                default -> store.emit(job, "CUSTOM", Map.of("name", e.type(), "value", s));
             }
         }
 
-        synchronized void closeText() {
-            if (message != null) {
-                store.emit(job, "TEXT_MESSAGE_END", Map.of("messageId", message));
-                message = null;
+        void closeText() {
+            synchronized (streamLock) {
+                if (message != null) {
+                    store.emit(job, "TEXT_MESSAGE_END", Map.of("messageId", message));
+                    message = null;
+                }
             }
         }
     }

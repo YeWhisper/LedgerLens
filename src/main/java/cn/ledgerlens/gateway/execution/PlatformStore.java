@@ -79,8 +79,9 @@ public class PlatformStore {
         UUID id = input.runId() == null ? UUID.randomUUID() : input.runId();
         String fingerprint = sha(json.write(input));
         var replay = replay(who, id, fingerprint);
-        if (replay.isPresent())
+        if (replay.isPresent()) {
             return replay.get();
+        }
         Plan plan;
         if (input.workflow() == null) {
             plan =
@@ -109,8 +110,9 @@ public class PlatformStore {
 
     private Optional<Ticket> replay(Identity who, UUID id, String fingerprint) {
         return db.query("SELECT thread_id,fingerprint FROM gw_run WHERE id=? AND tenant=? AND owner_id=?", (rs, n) -> {
-            if (!fingerprint.equals(rs.getString(2)))
+            if (!fingerprint.equals(rs.getString(2))) {
                 throw Problem.conflict("RUN_ID_REUSED");
+            }
             return new Ticket(id, rs.getObject(1, UUID.class));
         }, id, who.tenant(), who.user()).stream().findFirst();
     }
@@ -119,29 +121,34 @@ public class PlatformStore {
         db.query("SELECT pg_advisory_xact_lock(hashtextextended(?,31))", rs -> {
         }, who.tenant());
         var replay = replay(who, id, fingerprint);
-        if (replay.isPresent())
+        if (replay.isPresent()) {
             return replay.get();
+        }
         if (db.queryForObject("SELECT count(*) FROM gw_run WHERE tenant=? AND state IN ('QUEUED','RUNNING','PAUSED')",
-            Integer.class, who.tenant()) >= 100)
+            Integer.class, who.tenant()) >= 100) {
             throw new Problem(HttpStatus.TOO_MANY_REQUESTS, "TENANT_QUEUE_FULL");
+        }
         String question = InputPrivacy.redact(input.question(), 3000);
         String excerpts = docs.excerpts(who.tenant(), who.user(), input.documents(), question);
-        if (input.snapshotId() != null)
+        if (input.snapshotId() != null) {
             research.read(who.tenant(), input.snapshotId());
+        }
         var decision = GatewayRules.evaluate(
             assets.active(who.tenant(), "GATEWAY", "default", who.user()).orElseGet(mapper::createObjectNode),
             who.user(), question + "\n" + excerpts);
         logs.record(BizEvent.Layer.GATEWAY, "policy", decision.action(), Map.of("runId", id.toString()));
-        if ("block".equalsIgnoreCase(decision.action()))
+        if ("block".equalsIgnoreCase(decision.action())) {
             throw new Problem(HttpStatus.FORBIDDEN, "GATEWAY_POLICY_BLOCK");
+        }
         UUID thread = input.threadId() == null ? UUID.randomUUID() : input.threadId();
         db.update("INSERT INTO gw_thread(id,tenant,owner_id,title) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", thread,
             who.tenant(), who.user(), question.substring(0, Math.min(70, question.length())));
         threads.requireOwner(who, thread);
         if (db.queryForObject(
             "SELECT EXISTS(SELECT 1 FROM gw_run WHERE thread_id=? AND state IN ('QUEUED','RUNNING','PAUSED'))",
-            Boolean.class, thread))
+            Boolean.class, thread)) {
             throw Problem.conflict("THREAD_HAS_ACTIVE_RUN");
+        }
         var persisted =
             new Request(thread, id, question, input.workflow(), input.agent(), input.documents(), input.controls(),
                 input.intentOverride(), input.snapshotId());
@@ -152,14 +159,16 @@ public class PlatformStore {
                 """, id, thread, who.tenant(), who.user(), fingerprint, json.write(persisted), json.write(who.scopes()),
             json.write(plan), mounted == null ? null : json.write(mounted), parent.traceId(), parent.spanId(),
             parent.sampled());
-        if (count == 0)
+        if (count == 0) {
             throw Problem.conflict("RUN_ID_UNAVAILABLE");
+        }
         insert(id, "RUN_STARTED", Map.of("runId", id, "threadId", thread));
         insert(id, "MESSAGES_SNAPSHOT",
             Map.of("messages", List.of(Map.of("id", id + "-user", "role", "user", "content", question))));
         insert(id, "STATE_SNAPSHOT", Map.of("snapshot", Map.of("state", "QUEUED", "controls", input.controls())));
-        if ("warn".equalsIgnoreCase(decision.action()))
+        if ("warn".equalsIgnoreCase(decision.action())) {
             insert(id, "CUSTOM", Map.of("name", "gateway_warning", "value", Map.of("score", decision.score())));
+        }
         return new Ticket(id, thread);
     }
 
@@ -167,20 +176,25 @@ public class PlatformStore {
         var disabled = assets.disabled(who.tenant(), "AGENT");
         for (Node node : plan.nodes()) {
             entitlements.check(who.tenant(), who.user(), who.scopes(), node.agent());
-            if (disabled.contains(node.agent()))
+            if (disabled.contains(node.agent())) {
                 throw Problem.missing();
+            }
             var access = assets.active(who.tenant(), "AGENT", node.agent(), who.user());
-            if (access.isPresent())
-                for (var scope : access.get().path("requiredScopes"))
-                    if (!who.scopes().contains(scope.asText()))
+            if (access.isPresent()) {
+                for (var scope : access.get().path("requiredScopes")) {
+                    if (!who.scopes().contains(scope.asText())) {
                         throw new Problem(HttpStatus.FORBIDDEN, "AGENT_SCOPE_REQUIRED");
+                    }
+                }
+            }
         }
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void linkChild(Job job, UUID child) {
-        if (!owned(job))
+        if (!owned(job)) {
             throw Problem.conflict("RUN_LEASE_LOST");
+        }
         db.update("INSERT INTO gw_mount(child_id,run_id) VALUES (?,?) ON CONFLICT DO NOTHING", child, job.id());
     }
 
@@ -204,7 +218,7 @@ public class PlatformStore {
             who.tenant(), who.user());
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public Optional<Job> claim() {
         // 用数据库时钟发放租约，SDK 推理发生在提交事务之后。长任务由独立的心跳续约。
         var tasks = db.query("""
@@ -218,8 +232,9 @@ public class PlatformStore {
             rs.getInt("attempt") + 1, rs.getInt("resume_epoch"),
             new RunObservation.Parent(rs.getString("parent_trace_id"), rs.getString("parent_span_id"),
                 rs.getObject("parent_sampled", Boolean.class))));
-        if (tasks.isEmpty())
+        if (tasks.isEmpty()) {
             return Optional.empty();
+        }
         Job job = tasks.get(0);
         if (job.attempt() > 3) {
             terminalFailure(job.id());
@@ -238,16 +253,18 @@ public class PlatformStore {
             """, j.id(), j.attempt(), j.resumeEpoch()) == 1;
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void emit(Job j, String type, Map<String, ?> payload) {
-        if (owned(j))
+        if (owned(j)) {
             insert(j.id(), type, payload);
+        }
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void finish(Job j, String status, String text) {
-        if (!owned(j))
+        if (!owned(j)) {
             return;
+        }
         boolean paused = "PAUSED".equals(status);
         if (paused && db.queryForObject("SELECT EXISTS(SELECT 1 FROM flow_instance WHERE id=? AND status='READY')",
             Boolean.class, j.id())) {
@@ -264,17 +281,19 @@ public class PlatformStore {
             logs.record(BizEvent.Layer.PRESENTATION, "run.finish", "ok", Map.of("runId", j.id().toString()));
             String msg = j.id() + "-final";
             insert(j.id(), "TEXT_MESSAGE_START", Map.of("messageId", msg, "role", "assistant"));
-            if (text != null && !text.isEmpty())
+            if (text != null && !text.isEmpty()) {
                 insert(j.id(), "TEXT_MESSAGE_CONTENT", Map.of("messageId", msg, "delta", text));
+            }
             insert(j.id(), "TEXT_MESSAGE_END", Map.of("messageId", msg));
             insert(j.id(), "RUN_FINISHED", Map.of("runId", j.id(), "threadId", j.thread()));
         }
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void retry(Job job) {
-        if (!owned(job))
+        if (!owned(job)) {
             return;
+        }
         if (job.attempt() >= 3) {
             terminalFailure(job.id());
             return;
@@ -296,7 +315,7 @@ public class PlatformStore {
             (rs, n) -> rs.getObject(1), j.id(), j.attempt(), j.resumeEpoch()).isEmpty();
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void onFlow(UUID run, String tenant, String owner, String kind, String node, String detail) {
         // 与流程事务一起提交，序列化本 run 的事件发布，重连游标不会跳过迟提交的事件。
         var parents = db.queryForList("SELECT run_id FROM gw_mount WHERE child_id=?", UUID.class, run);
@@ -304,16 +323,18 @@ public class PlatformStore {
             UUID parent = parents.get(0);
             var rows = db.queryForList("SELECT state FROM gw_run WHERE id=? AND tenant=? AND owner_id=? FOR UPDATE",
                 String.class, parent, tenant, owner);
-            if (rows.equals(List.of("RUNNING")))
+            if (rows.equals(List.of("RUNNING"))) {
                 insert(parent, "CUSTOM", Map.of("name", "child_workflow", "value",
                     Map.of("childRunId", run, "phase", kind, "node", Objects.toString(node, ""), "detail",
                         Objects.toString(detail, ""))));
+            }
             return;
         }
         var states = db.query("SELECT state FROM gw_run WHERE id=? AND tenant=? AND owner_id=? FOR UPDATE",
             (rs, n) -> rs.getString(1), run, tenant, owner);
-        if (states.isEmpty() || List.of("DONE", "FAILED").contains(states.get(0)))
+        if (states.isEmpty() || List.of("DONE", "FAILED").contains(states.get(0))) {
             return;
+        }
         switch (kind) {
             case "STEP_STARTED", "STEP_FINISHED" -> insert(run, kind, Map.of("stepName", node == null ? "flow" : node));
             case "PAUSED" -> {

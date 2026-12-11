@@ -84,14 +84,17 @@ public class ModelConfig {
                 messages.stream().filter(m -> m.getRole() == MsgRole.USER).map(Msg::getTextContent).reduce((a, b) -> b)
                     .orElse("");
             var names = new ArrayList<String>();
-            if (question.matches("(?s).*(概览|总值|市值|规模|数量).*"))
+            if (question.matches("(?s).*(概览|总值|市值|规模|数量).*")) {
                 names.add("portfolio_overview");
-            if (question.matches("(?s).*(集中|权重|超限|越限|占比).*"))
+            }
+            if (question.matches("(?s).*(集中|权重|超限|越限|占比).*")) {
                 names.add("concentration_check");
-            if (names.isEmpty() || question.matches("(?s).*(下单|买入|卖出|预测).*"))
+            }
+            if (names.isEmpty() || question.matches("(?s).*(下单|买入|卖出|预测).*")) {
                 names = new ArrayList<>(List.of("clarify"));
+            }
             List<ContentBlock> calls = names.stream().map(
-                name -> (ContentBlock)ToolUseBlock.builder().id(UUID.randomUUID().toString()).name(name).input(Map.of())
+                name -> (ContentBlock) ToolUseBlock.builder().id(UUID.randomUUID().toString()).name(name).input(Map.of())
                     .build()).toList();
             return Flux.just(ChatResponse.builder().id(UUID.randomUUID().toString()).content(calls).build());
         }

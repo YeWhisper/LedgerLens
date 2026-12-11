@@ -1,17 +1,19 @@
 package cn.ledgerlens.research.review;
 
+import cn.ledgerlens.research.Domain.Actor;
+import cn.ledgerlens.research.Domain.Question;
+import cn.ledgerlens.research.Domain.Review;
+import cn.ledgerlens.research.Domain.Snapshot;
 import cn.ledgerlens.research.PortfolioSnapshots;
-
 import jakarta.validation.Valid;
-import java.net.URI;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.bind.annotation.*;
 
-import static cn.ledgerlens.research.Domain.*;
+import java.net.URI;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 /**
  * 接收估值快照和检查申请，提供报告、依据、时间线及人工复核接口。
@@ -21,11 +23,11 @@ import static cn.ledgerlens.research.Domain.*;
  */
 @RestController
 @RequestMapping("/v1")
-class ResearchApi {
+class ResearchController {
     private final RunStore store;
     private final PortfolioSnapshots snapshots;
 
-    ResearchApi(RunStore store, PortfolioSnapshots snapshots) {
+    ResearchController(RunStore store, PortfolioSnapshots snapshots) {
         this.store = store;
         this.snapshots = snapshots;
     }
@@ -45,7 +47,7 @@ class ResearchApi {
     @PostMapping("/runs")
     ResponseEntity<?> submit(JwtAuthenticationToken jwt, @RequestHeader("Idempotency-Key") String key,
         @Valid @RequestBody Question question) {
-        var ticket = store.submit(actor(jwt), key, question);
+        RunStore.Ticket ticket = store.submit(actor(jwt), key, question);
         return ResponseEntity.status(ticket.replay() ? 200 : 202).location(URI.create("/v1/runs/" + ticket.id()))
             .body(ticket);
     }

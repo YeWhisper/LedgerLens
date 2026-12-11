@@ -1,5 +1,7 @@
 package cn.ledgerlens.security.http;
 
+import com.nimbusds.jose.JOSEException;
+import com.nimbusds.jose.jwk.RSAKey;
 import java.net.URI;
 import java.security.KeyFactory;
 import java.security.interfaces.RSAPublicKey;
@@ -39,20 +41,20 @@ class SecurityConfig {
     SecurityFilterChain apiSecurity(HttpSecurity http, @Value("${ledger.starter.enabled:false}") boolean embedded,
         @org.springframework.beans.factory.annotation.Qualifier("ledgerJwtDecoder") JwtDecoder decoder)
         throws Exception {
-        if (embedded)
+        if (embedded) {
             http.securityMatcher("/v1/runs/**", "/v1/reviews", "/v1/snapshots/**", "/v1/ops/**", "/v1/flows/**",
                 "/v2/runs/**", "/v2/threads/**", "/v2/documents/**", "/v2/messages", "/v2/text", "/v2/peers/**",
                 "/v2/a2a/**", "/v2/ag-ui/**", "/console/**", "/studio/**", "/.well-known/agent-card.json",
-                "/review/**", "/v1/session", "/v1/session/links", "/actuator/prometheus");
+                "/review/**", "/v1/session", "/v1/session/login", "/actuator/prometheus");
+        }
         return http.csrf(csrf -> csrf.disable())
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS)).authorizeHttpRequests(
                 a -> a.dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC,
                         jakarta.servlet.DispatcherType.ERROR).permitAll()
                     .requestMatchers(HttpMethod.GET, "/", "/review/**", "/console/**", "/studio/**", "/.well-known/agent-card.json")
-                    .permitAll().requestMatchers(HttpMethod.POST, "/review/exchange").permitAll()
+                    .permitAll().requestMatchers(HttpMethod.POST, "/v1/session/login").permitAll()
                     // 运营账号也需要读取自己的身份，以进入配置运营页。
                     .requestMatchers(HttpMethod.GET, "/v1/session").hasAnyAuthority("SCOPE_research", "SCOPE_review", "SCOPE_ops")
-                    .requestMatchers("/v1/session/links").hasAnyAuthority("SCOPE_research", "SCOPE_review")
                     .requestMatchers("/v1/ops/**", "/actuator/prometheus").hasAuthority("SCOPE_ops")
                     .requestMatchers("/v2/**", "/v1/flows/**").hasAuthority("SCOPE_research")
                     .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
@@ -68,7 +70,7 @@ class SecurityConfig {
     }
 
     @Bean(name = "ledgerJwtDecoder")
-    @Profile("!demo")
+    @Profile("!demo & !accounts")
     JwtDecoder productionDecoder(@Value("${ledger.jwks}") URI jwks, @Value("${ledger.issuer}") String issuer,
         @Value("${ledger.audience}") String audience) {
         if (!"https".equals(jwks.getScheme()) || jwks.getHost() == null) {
@@ -78,17 +80,25 @@ class SecurityConfig {
     }
 
     @Bean(name = "ledgerJwtDecoder")
-    @Profile("demo")
+    @Profile("demo & !accounts")
     JwtDecoder demoDecoder(@Value("${ledger.demo-public-key}") String der, @Value("${ledger.issuer}") String issuer,
         @Value("${ledger.audience}") String audience) throws Exception {
-        var key = (RSAPublicKey)KeyFactory.getInstance("RSA")
+        var key = (RSAPublicKey) KeyFactory.getInstance("RSA")
             .generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(der)));
         return validate(NimbusJwtDecoder.withPublicKey(key).build(), issuer, audience);
     }
 
+    @Bean(name = "ledgerJwtDecoder")
+    @Profile("accounts")
+    JwtDecoder accountDecoder(RSAKey key, @Value("${ledger.issuer}") String issuer,
+        @Value("${ledger.audience}") String audience) throws JOSEException {
+        return validate(NimbusJwtDecoder.withPublicKey(key.toRSAPublicKey()).build(), issuer, audience);
+    }
+
     private JwtDecoder validate(NimbusJwtDecoder decoder, String issuer, String audience) {
-        if (issuer.isBlank() || audience.isBlank())
+        if (issuer.isBlank() || audience.isBlank()) {
             throw new IllegalArgumentException("JWT issuer/audience required");
+        }
         OAuth2TokenValidator<Jwt> claims = jwt -> {
             Object tenant = jwt.getClaims().get("tenant_id");
             Object sub = jwt.getClaims().get("sub");

@@ -1,5 +1,7 @@
 package cn.ledgerlens.sandbox;
 
+import cn.ledgerlens.observability.TraceTasks;
+import org.springframework.scheduling.concurrent.CustomizableThreadFactory;
 import cn.ledgerlens.security.Identity;
 import cn.ledgerlens.shared.Problem;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -38,8 +40,10 @@ public class SandboxWorkspace {
     private final SandboxFiles files;
     private final ObjectMapper json;
     private final ThreadPoolExecutor workers =
-        new ThreadPoolExecutor(2, 4, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16));
-    private final ExecutorService pipes = Executors.newFixedThreadPool(4);
+        new ThreadPoolExecutor(2, 4, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16),
+            new CustomizableThreadFactory("ledger-sandbox-"), new ThreadPoolExecutor.AbortPolicy());
+    private final ExecutorService pipes = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(4), new CustomizableThreadFactory("ledger-sandbox-pipe-"), new ThreadPoolExecutor.AbortPolicy());
 
     SandboxWorkspace(SandboxFiles files, ObjectMapper json, @Value("${ledger.sandbox.runtime:disabled}") String runtime,
         @Value("${ledger.sandbox.image:}") String image,
@@ -49,10 +53,12 @@ public class SandboxWorkspace {
         this.runtime = runtime;
         this.image = image;
         this.namespace = namespace;
-        if (!Set.of("docker", "podman", "disabled").contains(runtime) || !namespace.matches("[a-z0-9-]{1,40}"))
+        if (!Set.of("docker", "podman", "disabled").contains(runtime) || !namespace.matches("[a-z0-9-]{1,40}")) {
             throw new IllegalArgumentException("Invalid sandbox settings");
-        if (!runtime.equals("disabled") && !image.matches("([a-z0-9./:_-]+@)?sha256:[0-9a-f]{64}"))
+        }
+        if (!runtime.equals("disabled") && !image.matches("([a-z0-9./:_-]+@)?sha256:[0-9a-f]{64}")) {
             throw new IllegalArgumentException("A locally installed, digest-pinned Python image is required");
+        }
         try (var in = new ClassPathResource("sandbox/workspace.py").getInputStream()) {
             program = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
@@ -77,25 +83,31 @@ public class SandboxWorkspace {
     }
 
     void access(Identity who) {
-        if (!who.scopes().contains("sandbox"))
+        if (!who.scopes().contains("sandbox")) {
             throw new Problem(HttpStatus.FORBIDDEN, "SANDBOX_SCOPE_REQUIRED");
-        if (!enabled())
+        }
+        if (!enabled()) {
             throw unavailable();
+        }
     }
 
     CompletableFuture<JsonNode> execute(Identity who, UUID thread, String operation, String file, byte[] upload) {
         access(who);
-        if (!Set.of("sync", "limits").contains(operation))
+        if (!Set.of("sync", "limits").contains(operation)) {
             throw Problem.bad("SANDBOX_OPERATION");
-        if (file != null)
+        }
+        if (file != null) {
             SandboxFiles.name(file);
-        if (operation.equals("limits") && file == null)
+        }
+        if (operation.equals("limits") && file == null) {
             throw Problem.bad("SANDBOX_FILE_NAME");
+        }
         try {
             return CompletableFuture.supplyAsync(() -> {
                 var inputs = files.sync(who, thread, upload != null ? file : null, upload);
-                if (operation.equals("limits") && !inputs.containsKey(file))
+                if (operation.equals("limits") && !inputs.containsKey(file)) {
                     throw Problem.missing();
+                }
                 String name = instanceName(namespace, image, who, thread);
                 ensure(name);
                 var payload = new LinkedHashMap<String, Object>();
@@ -105,17 +117,19 @@ public class SandboxWorkspace {
                 try {
                     var result = cli(List.of("exec", "-i", name, "python3", "-I", "-c", program),
                         json.writeValueAsBytes(payload), 9);
-                    if (result.code() == 2)
+                    if (result.code() == 2) {
                         throw Problem.bad("INVALID_SANDBOX_INPUT");
-                    if (result.code() != 0)
+                    }
+                    if (result.code() != 0) {
                         throw unavailable();
+                    }
                     return json.readTree(result.data());
                 } catch (IOException e) {
-                    throw unavailable();
+                    throw new Problem(HttpStatus.SERVICE_UNAVAILABLE, "SANDBOX_UNAVAILABLE", e);
                 }
-            }, workers);
+            }, task -> workers.execute(TraceTasks.capture(task)));
         } catch (RejectedExecutionException e) {
-            throw new Problem(HttpStatus.TOO_MANY_REQUESTS, "SANDBOX_BUSY");
+            throw new Problem(HttpStatus.TOO_MANY_REQUESTS, "SANDBOX_BUSY", e);
         }
     }
 
@@ -123,8 +137,9 @@ public class SandboxWorkspace {
         access(who);
         SandboxFiles.name(filename);
         var snapshot = files.sync(who, thread, null, null);
-        if (!snapshot.containsKey(filename))
+        if (!snapshot.containsKey(filename)) {
             throw Problem.missing();
+        }
         return Base64.getDecoder().decode(snapshot.get(filename));
     }
 
@@ -136,8 +151,9 @@ public class SandboxWorkspace {
     }
 
     private void ensure(String name) {
-        if (running(name))
+        if (running(name)) {
             return;
+        }
         var command = new ArrayList<>(
             List.of("run", "--detach", "--rm", "--pull=never", "--name", name, "--label", "ledgerlens.session=" + name,
                 "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -146,8 +162,9 @@ public class SandboxWorkspace {
                 "--entrypoint=python3", image, "-I", "-c", KEEPER));
         // 两个副本可能同时创建，会话名由运行时原子占用。只复用带有本服务标签的存活实例。
         var start = cli(command, new byte[0], 12);
-        if (start.code() != 0 && !running(name))
+        if (start.code() != 0 && !running(name)) {
             throw unavailable();
+        }
     }
 
     private Result cli(List<String> args, byte[] input, int seconds) {
@@ -159,31 +176,35 @@ public class SandboxWorkspace {
         try {
             process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
             Process child = process;
-            pipe = pipes.submit(() -> {
+            pipe = pipes.submit(TraceTasks.capture(() -> {
                 try (var output = child.getOutputStream()) {
                     // 把input写到child中 也就是说把内容输出到执行程序中
                     output.write(input);
                 }
                 try (var stream = child.getInputStream()) {
                     byte[] data = stream.readNBytes(32769);
-                    if (data.length > 32768)
+                    if (data.length > 32768) {
                         throw new IOException("output limit");
+                    }
                     return data;
                 }
-            });
-            if (!process.waitFor(seconds, TimeUnit.SECONDS))
+            }));
+            if (!process.waitFor(seconds, TimeUnit.SECONDS)) {
                 throw unavailable();
+            }
             return new Result(process.exitValue(), pipe.get(2, TimeUnit.SECONDS));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw unavailable();
+            throw new Problem(HttpStatus.SERVICE_UNAVAILABLE, "SANDBOX_UNAVAILABLE", e);
         } catch (IOException | ExecutionException | TimeoutException e) {
-            throw unavailable();
+            throw new Problem(HttpStatus.SERVICE_UNAVAILABLE, "SANDBOX_UNAVAILABLE", e);
         } finally {
-            if (process != null && process.isAlive())
+            if (process != null && process.isAlive()) {
                 process.destroyForcibly();
-            if (pipe != null && !pipe.isDone())
+            }
+            if (pipe != null && !pipe.isDone()) {
                 pipe.cancel(true);
+            }
         }
     }
 

@@ -45,20 +45,23 @@ final class AssetRules {
             case "MODEL" -> {
                 nonBlank(value, "modelName");
                 integer(value, "maxTokens", 512, 1, 128000);
-                if (value.has("temperature"))
+                if (value.has("temperature")) {
                     require(
                         value.get("temperature").isNumber() && value.get("temperature").asDouble() >= 0 && value.get(
                             "temperature").asDouble() <= 2, "TEMPERATURE");
+                }
             }
             case "AGENT" -> {
                 nonBlank(value, "systemPrompt");
                 strings(value, "skills");
                 strings(value, "requiredScopes");
                 integer(value, "maxIters", 4, 1, 32);
-                if (value.has("mountedWorkflow"))
+                if (value.has("mountedWorkflow")) {
                     identity("WORKFLOW", value.path("mountedWorkflow").asText());
-                if (value.has("permission"))
+                }
+                if (value.has("permission")) {
                     oneOf(value, "permission", "FILTER", "REJECT", "NONE");
+                }
             }
             case "INTENT" -> {
                 array(value, "nodes", true);
@@ -69,7 +72,7 @@ final class AssetRules {
                 try {
                     PLAN_READER.convertValue(value, cn.ledgerlens.flow.FlowTypes.Plan.class);
                 } catch (IllegalArgumentException ex) {
-                    require(false, "INVALID_WORKFLOW_PLAN");
+                    throw new ResponseStatusException(BAD_REQUEST, "INVALID_WORKFLOW_PLAN", ex);
                 }
             }
             case "SKILL" -> {
@@ -77,16 +80,18 @@ final class AssetRules {
                 nonBlank(value, "description");
                 integer(value, "timeoutSeconds", 10, 1, 120);
                 integer(value, "retries", 0, 0, 3);
-                if (value.has("requiresApproval"))
+                if (value.has("requiresApproval")) {
                     require(value.get("requiresApproval").isBoolean(), "INVALID_REQUIRES_APPROVAL");
+                }
                 switch (value.get("kind").asText()) {
                     case "JAVA" -> nonBlank(value, "handler");
                     case "TOOL", "KNOWLEDGE" -> nonBlank(value, "target");
                     case "MARKDOWN" -> {
-                        if (value.has("resource"))
+                        if (value.has("resource")) {
                             nonBlank(value, "resource");
-                        else
+                        } else {
                             nonBlank(value, "document");
+                        }
                     }
                     default -> nonBlank(value, "document");
                 }
@@ -98,17 +103,20 @@ final class AssetRules {
                 require(value.path("path").asText().startsWith("/") && !value.path("path").asText().startsWith("//"),
                     "RELATIVE_TOOL_PATH");
                 if (value.path("kind").asText().equals("API")) {
-                    if (value.has("method"))
+                    if (value.has("method")) {
                         oneOf(value, "method", "GET", "POST");
-                } else
+                    }
+                } else {
                     nonBlank(value, "operation");
+                }
             }
             case "KNOWLEDGE" -> {
                 oneOf(value, "provider", "LOCAL", "BAILIAN", "DIANJIN", "CUSTOM");
-                if ("LOCAL".equals(value.get("provider").asText()))
+                if ("LOCAL".equals(value.get("provider").asText())) {
                     array(value, "documents", true);
-                else
+                } else {
                     nonBlank(value, "connection");
+                }
             }
             default -> throw new IllegalArgumentException(type);
         }
@@ -130,32 +138,37 @@ final class AssetRules {
 
     private static void rejectSecrets(JsonNode node, int depth) {
         require(depth <= 24, "CONFIG_DEPTH");
-        if (node.isObject())
-            node.fields().forEachRemaining(e -> {
+        if (node.isObject()) {
+            node.properties().forEach(e -> {
                 String name = e.getKey().toLowerCase(Locale.ROOT).replace("_", "").replace("-", "");
                 require(
                     !Set.of("password", "secret", "apikey", "authorization", "accesstoken", "bearertoken", "privatekey")
                         .contains(name), "USE_DEPLOYMENT_SECRET_REFERENCE");
                 rejectSecrets(e.getValue(), depth + 1);
             });
-        if (node.isArray())
+        }
+        if (node.isArray()) {
             node.forEach(n -> rejectSecrets(n, depth + 1));
+        }
     }
 
     static void require(boolean condition, String code) {
-        if (!condition)
+        if (!condition) {
             throw new ResponseStatusException(BAD_REQUEST, code);
+        }
     }
 
     private static void array(JsonNode n, String field, boolean required) {
-        if (required || n.has(field))
+        if (required || n.has(field)) {
             require(n.path(field).isArray() && n.path(field).size() <= 512, "INVALID_" + field);
+        }
     }
 
     private static void strings(JsonNode n, String field) {
         array(n, field, false);
-        for (var s : n.path(field))
+        for (var s : n.path(field)) {
             require(s.isTextual() && !s.textValue().isBlank(), "INVALID_" + field);
+        }
     }
 
     private static void nonBlank(JsonNode n, String field) {
@@ -167,8 +180,9 @@ final class AssetRules {
     }
 
     private static int integer(JsonNode n, String field, int fallback, int low, int high) {
-        if (n.has(field))
+        if (n.has(field)) {
             require(n.get(field).isIntegralNumber() && n.get(field).canConvertToInt(), "INVALID_" + field);
+        }
         int value = n.path(field).asInt(fallback);
         require(value >= low && value <= high, "INVALID_" + field);
         return value;

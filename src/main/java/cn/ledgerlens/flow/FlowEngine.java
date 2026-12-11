@@ -1,5 +1,8 @@
 package cn.ledgerlens.flow;
 
+import cn.ledgerlens.observability.TraceTasks;
+import cn.ledgerlens.observability.FailureLog;
+import org.springframework.scheduling.concurrent.CustomizableThreadFactory;
 import cn.ledgerlens.flow.strategy.StrategyRunner;
 
 import io.agentscope.core.agent.Agent;
@@ -34,13 +37,20 @@ public class FlowEngine implements AutoCloseable {
     private final FlowStore store;
     private final List<Interceptor> interceptors;
     private final List<Resource> resources;
-    private final ScheduledExecutorService leases = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledThreadPoolExecutor leases = new ScheduledThreadPoolExecutor(1,
+        new CustomizableThreadFactory("ledger-flow-lease-"), new ThreadPoolExecutor.AbortPolicy());
     private final ThreadPoolExecutor workers =
         new ThreadPoolExecutor(8, 8, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(128),
-            new ThreadPoolExecutor.CallerRunsPolicy());
+            new CustomizableThreadFactory("ledger-flow-node-"), (task, pool) -> {
+                if (pool.isShutdown()) {
+                    throw new RejectedExecutionException("Flow worker pool is closed");
+                }
+                task.run();
+            });
     private final ThreadLocal<UUID> invoking = new ThreadLocal<>();
 
     public FlowEngine(FlowStore store, List<Interceptor> interceptors, List<Resource> resources) {
+        leases.setRemoveOnCancelPolicy(true);
         this.store = store;
         this.interceptors = interceptors;
         this.resources = resources;
@@ -56,23 +66,26 @@ public class FlowEngine implements AutoCloseable {
     public Result execute(Context c, Plan plan, Invoker invoker) {
         notify(Hook.BEFORE_RUN, c, "");
         FlowStore.Lease lease = store.acquire(c, plan);
-        if (lease.cached() != null)
+        if (lease.cached() != null) {
             return lease.cached();
+        }
         UUID token = lease.token();
-        var pulse = leases.scheduleWithFixedDelay(() -> {
+        var pulse = leases.scheduleWithFixedDelay(TraceTasks.capture(() -> {
             // 数据库短时断开后仍允许下一次续租。45 秒到期后所有写操作都要重新取得 token。
             try {
                 store.heartbeat(c, token);
-            } catch (org.springframework.dao.DataAccessException ignored) {
+            } catch (org.springframework.dao.DataAccessException failure) {
+                FailureLog.warn(FlowEngine.class, failure, "Workflow lease renewal failed");
             }
-        }, 8, 8, TimeUnit.SECONDS);
+        }), 8, 8, TimeUnit.SECONDS);
         try {
             Result result;
             try (var mounted = new Mounted()) {
                 notify(Hook.AFTER_IDENTITY, c, "");
                 notify(Hook.BEFORE_MOUNT, c, "");
-                for (Resource resource : resources)
+                for (Resource resource : resources) {
                     mounted.add(resource.mount(c, lease.plan()));
+                }
                 notify(Hook.AFTER_MOUNT, c, "");
                 notify(Hook.BEFORE_STRATEGY, c, lease.plan().strategy().name());
                 var ordinal = new AtomicInteger();
@@ -81,8 +94,9 @@ public class FlowEngine implements AutoCloseable {
                     notify(Hook.BEFORE_STEP, c, step);
                     var resultMap = StrategyRunner.invoke(nodes, workers, node -> {
                         Reply cached = store.beginNode(c, token, step, node);
-                        if (cached != null)
+                        if (cached != null) {
                             return cached;
+                        }
                         var call = new Call(c, node, step, round, inputs.get(node.id()), choices, hint(c, step));
                         notify(Hook.BEFORE_AGENT, c, node.id());
                         UUID prior = invoking.get();
@@ -91,16 +105,18 @@ public class FlowEngine implements AutoCloseable {
                             Reply reply = Objects.requireNonNull(invoker.invoke(call), "Missing agent reply");
                             // 委派必须在写 checkpoint 前验证，否则一次错误会在每次恢复时命中同一错误结果。
                             if (!choices.isEmpty() && !(reply.done() && lease.plan()
-                                .strategy() == Strategy.SUPERVISOR) && !choices.contains(reply.next()))
+                                .strategy() == Strategy.SUPERVISOR) && !choices.contains(reply.next())) {
                                 throw new IllegalArgumentException("Invalid routing decision");
+                            }
                             store.endNode(c, token, step, node, reply);
                             notify(Hook.AFTER_AGENT, c, node.id());
                             return reply;
                         } finally {
-                            if (prior == null)
+                            if (prior == null) {
                                 invoking.remove();
-                            else
+                            } else {
                                 invoking.set(prior);
+                            }
                         }
                     });
                     store.endStep(c, token, step);
@@ -116,16 +132,29 @@ public class FlowEngine implements AutoCloseable {
         } catch (PausedSignal e) {
             return new Result("PAUSED", "", Map.of());
         } catch (FlowStore.Lost e) {
-            throw FlowStore.conflict("FLOW_LEASE_LOST");
+            throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.CONFLICT, "FLOW_LEASE_LOST", e);
         } catch (RuntimeException e) {
             try {
                 store.failed(c, token);
             } catch (FlowStore.Paused pause) {
+                FailureLog.warn(FlowEngine.class, e, "Workflow paused while handling failed run {}", c.runId());
                 return new Result("PAUSED", "", Map.of());
             } catch (FlowStore.Lost lost) {
-                throw FlowStore.conflict("FLOW_LEASE_LOST");
+                e.addSuppressed(lost);
+                throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.CONFLICT, "FLOW_LEASE_LOST", e);
+            } catch (RuntimeException updateFailure) {
+                e.addSuppressed(updateFailure);
+                throw e;
             }
-            notify(Hook.ON_FAILURE, c, e.getClass().getSimpleName());
+            try {
+                notify(Hook.ON_FAILURE, c, e.getClass().getSimpleName());
+            } catch (RuntimeException hookFailure) {
+                if (hookFailure != e) {
+                    e.addSuppressed(hookFailure);
+                }
+            }
             throw e;
         } finally {
             pulse.cancel(false);
@@ -153,8 +182,9 @@ public class FlowEngine implements AutoCloseable {
     }
 
     private void notify(Hook hook, Context c, String subject) {
-        for (Interceptor observer : interceptors)
+        for (Interceptor observer : interceptors) {
             observer.on(hook, c, subject);
+        }
     }
 
     public TodoTools todoTools(Call call) {
@@ -202,14 +232,16 @@ public class FlowEngine implements AutoCloseable {
                 try {
                     handles.pop().close();
                 } catch (Exception e) {
-                    if (error == null)
+                    if (error == null) {
                         error = new IllegalStateException("Resource release failed", e);
-                    else
+                    } else {
                         error.addSuppressed(e);
+                    }
                 }
             }
-            if (error != null)
+            if (error != null) {
                 throw error;
+            }
         }
     }
 
@@ -231,14 +263,16 @@ public class FlowEngine implements AutoCloseable {
 
         @Tool(name = "run_workflow", description = "运行当前已授权的挂载工作流并返回结论")
         public String run(@ToolParam(name = "task", description = "子流程目的") String task) {
-            if (task == null || task.isBlank() || task.length() > 4000)
+            if (task == null || task.isBlank() || task.length() > 4000) {
                 throw new IllegalArgumentException("Invalid child task");
+            }
             var id = UUID.nameUUIDFromBytes(
                 (parent.runId() + "\n" + store.write(plan) + "\n" + task).getBytes(StandardCharsets.UTF_8));
             link.accept(id);
             var result = execute(new Context(id, parent.tenant(), parent.user(), task), plan, invoker);
-            if (!"SUCCEEDED".equals(result.status()))
+            if (!"SUCCEEDED".equals(result.status())) {
                 throw FlowStore.conflict("CHILD_" + result.status());
+            }
             return result.text();
         }
     }

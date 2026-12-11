@@ -1,11 +1,10 @@
 package cn.ledgerlens.ops.distribution;
 
+import cn.ledgerlens.observability.FailureLog;
 import cn.ledgerlens.ops.asset.AssetRegistry;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.event.EventListener;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
@@ -24,15 +23,13 @@ import org.springframework.stereotype.Component;
 @Component
 @ConditionalOnProperty(name = "ledger.ops.redis-enabled", havingValue = "true")
 class AssetBus {
-    private static final Logger LOG = LoggerFactory.getLogger(AssetBus.class);
     private static final String TOPIC = "ledgerlens.asset.v1";
     private final RedisConnectionFactory factory;
     private final StringRedisTemplate redis;
     private final AssetRegistry assets;
     private final ObjectMapper json;
-    /**
-     * Redis 消息监听容器
-     */
+    private final Object listenerLock = new Object();
+    /** Redis 消息监听容器的启动与关闭使用同一把锁。 */
     private RedisMessageListenerContainer listener;
 
     AssetBus(RedisConnectionFactory factory, StringRedisTemplate redis, AssetRegistry assets, ObjectMapper json) {
@@ -43,29 +40,33 @@ class AssetBus {
     }
 
     @Scheduled(fixedDelay = 5000)
-    synchronized void connect() {
-        if (listener != null)
-            return;
-        var container = new RedisMessageListenerContainer();
-        try {
-            container.setConnectionFactory(factory);
-            container.addMessageListener((message, pattern) -> {
-                try {
-                    var change = json.readValue(message.getBody(), AssetRegistry.Changed.class);
-                    assets.invalidate(change);
-                } catch (Exception ex) {
-                    LOG.warn("Ignored invalid asset notification");
-                }
-            }, new ChannelTopic(TOPIC));
-            container.afterPropertiesSet();
-            container.start();
-            listener = container;
-        } catch (Exception ex) {
-            try {
-                container.destroy();
-            } catch (Exception ignored) {
+    void connect() {
+        synchronized (listenerLock) {
+            if (listener != null) {
+                return;
             }
-            LOG.warn("Asset notifications unavailable; database refresh is active");
+            var container = new RedisMessageListenerContainer();
+            try {
+                container.setConnectionFactory(factory);
+                container.addMessageListener((message, pattern) -> {
+                    try {
+                        var change = json.readValue(message.getBody(), AssetRegistry.Changed.class);
+                        assets.invalidate(change);
+                    } catch (Exception ex) {
+                        FailureLog.warn(AssetBus.class, ex, "Ignored invalid asset notification");
+                    }
+                }, new ChannelTopic(TOPIC));
+                container.afterPropertiesSet();
+                container.start();
+                listener = container;
+            } catch (Exception ex) {
+                try {
+                    container.destroy();
+                } catch (Exception cleanupFailure) {
+                    ex.addSuppressed(cleanupFailure);
+                }
+                FailureLog.warn(AssetBus.class, ex, "Asset notifications unavailable, using database refresh");
+            }
         }
     }
 
@@ -74,13 +75,16 @@ class AssetBus {
         try {
             redis.convertAndSend(TOPIC, json.writeValueAsString(event));
         } catch (Exception e) {
-            LOG.warn("Asset notification deferred to database refresh");
+            FailureLog.warn(AssetBus.class, e, "Asset notification deferred to database refresh");
         }
     }
 
     @PreDestroy
-    synchronized void stop() throws Exception {
-        if (listener != null)
-            listener.destroy();
+    void stop() throws Exception {
+        synchronized (listenerLock) {
+            if (listener != null) {
+                listener.destroy();
+            }
+        }
     }
 }

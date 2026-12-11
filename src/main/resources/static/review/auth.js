@@ -26,32 +26,34 @@ export function logout() {
 }
 
 export async function signIn(config, incoming) {
-  const ticket = new URLSearchParams(incoming.hash.slice(1)).get("ticket");
   const query = incoming.searchParams;
-  if (!ticket && !query.has("code") && !query.has("error")) return sessionStorage.getItem(sessionKey);
+  if (!query.has("code") && !query.has("error")) return sessionStorage.getItem(sessionKey);
   const proof = JSON.parse(sessionStorage.getItem(proofKey) || "null");
   logout();
-  let response;
-  if (ticket) {
-    response = await fetch("./exchange", {
-      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ticket}), cache: "no-store"
-    });
-  } else {
-    if (!config.clientId || !proof || query.get("state") !== proof.state || Date.now() - proof.time > 600_000) {
-      throw new Error("登录请求已失效，请重新使用机构账号登录。");
-    }
-    if (query.has("error")) throw new Error("机构登录已取消或未获授权。");
-    response = await fetch(config.tokenUri, {
-      method: "POST", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer",
-      body: new URLSearchParams({grant_type: "authorization_code", client_id: config.clientId,
-        code: query.get("code"), redirect_uri: callback, code_verifier: proof.verifier})
-    });
+  if (!config.clientId || !proof || query.get("state") !== proof.state || Date.now() - proof.time > 600_000) {
+    throw new Error("登录请求已失效，请重新使用机构账号登录。");
   }
-  if (!response.ok) throw new Error("登录已过期，请重新从启动器或机构账号登录。");
+  if (query.has("error")) throw new Error("机构登录已取消或未获授权。");
+  const response = await fetch(config.tokenUri, {
+    method: "POST", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer",
+    body: new URLSearchParams({grant_type: "authorization_code", client_id: config.clientId,
+      code: query.get("code"), redirect_uri: callback, code_verifier: proof.verifier})
+  });
+  if (!response.ok) throw new Error("登录已过期，请重新登录。");
   const grant = await response.json();
   if (typeof grant.access_token !== "string" || !grant.access_token) throw new Error("身份服务未返回访问令牌。");
   sessionStorage.setItem(sessionKey, grant.access_token);
   return grant.access_token;
+}
+
+export async function loginWithPassword(username, password) {
+  const result = await fetch("/v1/session/login", {method: "POST", cache: "no-store", redirect: "error",
+    headers: {"Content-Type": "application/json"}, body: JSON.stringify({username, password})});
+  if (result.status === 401) throw new Error("账号或密码错误，或者账号暂时不可用。");
+  if (result.status === 429) throw new Error("登录请求较多，请稍后再试。");
+  if (!result.ok) throw new Error("暂时无法登录工作台。");
+  const grant = await result.json();
+  sessionStorage.setItem(sessionKey, grant.access_token);
 }
 
 const errorMessages = {

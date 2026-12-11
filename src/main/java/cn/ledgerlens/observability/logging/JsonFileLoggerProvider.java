@@ -31,8 +31,9 @@ public class JsonFileLoggerProvider implements BizLoggerProvider {
 
     @Override
     public void accept(BizEvent event) {
-        if (file == null)
+        if (file == null) {
             return;
+        }
         try {
             byte[] line = (json.writeValueAsString(event) + "\n").getBytes(StandardCharsets.UTF_8);
             synchronized (writeLock) {

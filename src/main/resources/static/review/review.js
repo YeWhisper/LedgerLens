@@ -1,4 +1,4 @@
-import {api, logout, signIn, startSso} from "./auth.js";
+import {api, loginWithPassword, logout, signIn, startSso} from "./auth.js";
 import {bindImport} from "./import.js";
 
 const get = id => document.getElementById(id);
@@ -11,10 +11,6 @@ let user, config, inbox = false, selected = null, next = null, rows = [];
 let listVersion = 0, detailVersion = 0, timer;
 const incoming = new URL(location.href);
 if (incoming.hash || incoming.search) history.replaceState(null, "", location.pathname);
-// 浏览器复用工作台标签页时，启动器的新登录票据只改变片段地址，需要重新交换身份。
-window.addEventListener("hashchange", () => {
-  if (new URLSearchParams(location.hash.slice(1)).has("ticket")) location.reload();
-});
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -229,9 +225,26 @@ function welcome(message = "") {
     button.onclick = () => startSso(config).catch(error => { get("login-error").textContent = error.message; });
     options.append(button);
   }
-  if (config?.instanceId) options.append(el("p", "本机登录：双击项目目录中的「启动澄衡.cmd」，选择研究员或复核员。"));
-  if (config && !config.clientId && !config.instanceId) options.append(el("p", "机构登录尚未配置。请管理员设置工作台的 OIDC 客户端。"));
+  get("password-login").hidden = !config?.passwordLogin;
+  if (config && !config.clientId && !config.passwordLogin) options.append(el("p", "机构登录尚未配置。请管理员设置工作台的 OIDC 客户端。"));
 }
+
+get("password-login").onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector("button");
+  if (submit.disabled) return;
+  submit.disabled = true;
+  try {
+    await loginWithPassword(form.elements.username.value.trim(), form.elements.password.value);
+    location.replace(location.pathname);
+  } catch (error) {
+    get("login-error").textContent = error.message;
+  } finally {
+    form.elements.password.value = "";
+    submit.disabled = false;
+  }
+};
 
 window.addEventListener("review-session-expired", () => welcome("登录已过期，请重新登录。"));
 get("logout").onclick = () => { logout(); welcome(); };

@@ -20,8 +20,9 @@ public final class InputPrivacy {
     public static String redact(String text, int maxLength) {
         String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC);
         String result = NUMBER.matcher(EMAIL.matcher(normalized).replaceAll("[邮箱]")).replaceAll("[号码]");
-        if (result.length() > maxLength)
+        if (result.length() > maxLength) {
             throw Problem.bad("NORMALIZED_TEXT_TOO_LONG");
+        }
         return result;
     }
 }

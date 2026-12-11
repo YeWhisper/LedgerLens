@@ -23,7 +23,15 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -38,12 +46,12 @@ import static cn.ledgerlens.gateway.execution.PlatformInput.Request;
  */
 @RestController
 @RequestMapping("/v2")
-public class GatewayApi {
+public class GatewayController {
     private final PlatformStore store;
     private final ObjectMapper json;
     private final Semaphore clients = new Semaphore(96);
 
-    GatewayApi(PlatformStore store, ObjectMapper json) {
+    GatewayController(PlatformStore store, ObjectMapper json) {
         this.store = store;
         this.json = json;
     }
@@ -51,16 +59,18 @@ public class GatewayApi {
     @PostMapping("/runs")
     ResponseEntity<?> submit(JwtAuthenticationToken auth, @RequestBody Request body,
         @RequestParam(defaultValue = "0") int waitSeconds) throws InterruptedException {
-        if (waitSeconds < 0 || waitSeconds > 20)
+        if (waitSeconds < 0 || waitSeconds > 20) {
             throw Problem.bad("WAIT_RANGE");
+        }
         var who = Identity.from(auth);
         var ticket = store.submit(who, body);
         var location = java.net.URI.create("/v2/runs/" + ticket.runId());
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(waitSeconds);
         while (System.nanoTime() < until) {
             var state = store.state(who, ticket.runId());
-            if (Set.of("DONE", "FAILED", "PAUSED").contains(state.status()))
+            if (Set.of("DONE", "FAILED", "PAUSED").contains(state.status())) {
                 return ResponseEntity.ok().location(location).body(state);
+            }
             Thread.sleep(150);
         }
         return ResponseEntity.accepted().location(location).body(ticket);
@@ -87,20 +97,24 @@ public class GatewayApi {
 
     // 仅接受最后一条用户消息。系统指令和“历史助手回复”都从受信配置/服务端会话取得。
     private Request adapt(JsonNode envelope) {
-        if (!envelope.isObject())
+        if (!envelope.isObject()) {
             throw Problem.bad("INVALID_ENVELOPE");
+        }
         JsonNode props = envelope.path("forwardedProps");
-        if (!props.isMissingNode() && !props.isObject())
+        if (!props.isMissingNode() && !props.isObject()) {
             throw Problem.bad("INVALID_FORWARDED_PROPS");
-        ObjectNode data = props.isObject() ? ((ObjectNode)props).deepCopy() : json.createObjectNode();
-        for (String field : List.of("threadId", "runId"))
-            if (envelope.hasNonNull(field))
+        }
+        ObjectNode data = props.isObject() ? ((ObjectNode) props).deepCopy() : json.createObjectNode();
+        for (String field : List.of("threadId", "runId")) {
+            if (envelope.hasNonNull(field)) {
                 data.set(field, envelope.get(field));
+            }
+        }
         data.put("question", PlatformInput.lastUserMessage(envelope.get("messages")));
         try {
             return json.convertValue(data, Request.class);
         } catch (IllegalArgumentException e) {
-            throw Problem.bad("INVALID_ENVELOPE");
+            throw Problem.bad("INVALID_ENVELOPE", e);
         }
     }
 
@@ -129,24 +143,28 @@ public class GatewayApi {
     @GetMapping(value = "/runs/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<JsonNode>> events(JwtAuthenticationToken auth, @PathVariable UUID id,
         @RequestHeader(value = "Last-Event-ID", defaultValue = "0") long after) {
-        if (after < 0)
+        if (after < 0) {
             throw Problem.bad("INVALID_CURSOR");
+        }
         var who = Identity.from(auth);
         store.state(who, id);
         Duration life = Duration.between(Instant.now(), auth.getToken().getExpiresAt());
-        if (life.isNegative() || life.isZero())
+        if (life.isNegative() || life.isZero()) {
             throw new Problem(HttpStatus.UNAUTHORIZED, "TOKEN_EXPIRED");
+        }
         return Flux.defer(() -> {
-            if (!clients.tryAcquire())
+            if (!clients.tryAcquire()) {
                 return Flux.error(new Problem(HttpStatus.TOO_MANY_REQUESTS, "STREAM_LIMIT"));
+            }
             var cursor = new AtomicLong(after);
             // 先读终态再读事件，避免把“终态已提交、终态事件尚未查询”误判成已消费完毕。
             var finished = new AtomicBoolean();
             return Flux.defer(() -> {
                     var state = store.state(who, id);
                     var page = store.frames(id, cursor.get());
-                    if (page.isEmpty() && Set.of("DONE", "FAILED").contains(state.status()))
+                    if (page.isEmpty() && Set.of("DONE", "FAILED").contains(state.status())) {
                         finished.set(true);
+                    }
                     return Flux.fromIterable(page);
                 }).subscribeOn(Schedulers.boundedElastic())
                 .repeatWhen(done -> done.delayElements(Duration.ofMillis(200)).takeWhile(n -> !finished.get()))

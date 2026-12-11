@@ -1,5 +1,6 @@
 package cn.ledgerlens.gateway;
 
+import cn.ledgerlens.observability.FailureLog;
 import cn.ledgerlens.gateway.a2a.A2aServer;
 import cn.ledgerlens.gateway.a2a.A2aWire;
 import cn.ledgerlens.shared.Problem;
@@ -41,17 +42,19 @@ class StreamGateway {
     }
 
     @Bean
-    HttpHandler ledgerStreams(GatewayApi api, A2aServer a2a, ObjectMapper json) {
+    HttpHandler ledgerStreams(GatewayController api, A2aServer a2a, ObjectMapper json) {
         var decoder = new Jackson2JsonDecoder(json);
         decoder.setMaxInMemorySize(64 * 1024);
         var strategies =
             HandlerStrategies.builder().codecs(codecs -> codecs.defaultCodecs().jackson2JsonDecoder(decoder)).build();
         RouterFunction<ServerResponse> route = RouterFunctions.route(RequestPredicates.method(HttpMethod.POST), req -> {
             HttpServletRequest servlet = ServerHttpRequestDecorator.getNativeRequest(req.exchange().getRequest());
-            if (servlet.getPathInfo() != null && !"/".equals(servlet.getPathInfo()))
+            if (servlet.getPathInfo() != null && !"/".equals(servlet.getPathInfo())) {
                 return ServerResponse.notFound().build();
-            if (!(servlet.getUserPrincipal() instanceof JwtAuthenticationToken auth))
+            }
+            if (!(servlet.getUserPrincipal() instanceof JwtAuthenticationToken auth)) {
                 return ServerResponse.status(401).build();
+            }
             if ("/v2/a2a".equals(servlet.getServletPath())) {
                 long cursor;
                 try {
@@ -70,7 +73,12 @@ class StreamGateway {
                     body -> Mono.fromCallable(() -> api.streaming(auth, body)).subscribeOn(Schedulers.boundedElastic()))
                 .flatMap(events -> ServerResponse.ok().contentType(MediaType.TEXT_EVENT_STREAM).body(events,
                     new org.springframework.core.ParameterizedTypeReference<org.springframework.http.codec.ServerSentEvent<JsonNode>>() {
-                    })).onErrorResume(Problem.class, e -> error(e.status(), e.getMessage()))
+                    })).doOnError(failure -> {
+                    if (failure instanceof Problem problem && problem.status().is5xxServerError()
+                        || failure instanceof ResponseStatusException status && status.getStatusCode().is5xxServerError()) {
+                        FailureLog.warn(StreamGateway.class, failure, "Gateway stream request failed");
+                    }
+                }).onErrorResume(Problem.class, e -> error(e.status(), e.getMessage()))
                 .onErrorResume(DataBufferLimitException.class,
                     e -> error(HttpStatus.PAYLOAD_TOO_LARGE, "BODY_TOO_LARGE"))
                 .onErrorResume(DecodingException.class, e -> error(HttpStatus.BAD_REQUEST, "INVALID_BODY"))

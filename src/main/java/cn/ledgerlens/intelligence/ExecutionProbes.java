@@ -51,13 +51,15 @@ class ExecutionProbes {
             }
 
             public JsonNode preview(String tenant, String subject, String key, JsonNode draft, JsonNode input) {
-                if (!"LOCAL".equals(draft.path("provider").asText()))
+                if (!"LOCAL".equals(draft.path("provider").asText())) {
                     return Data.JSON.valueToTree(
                         Map.of("mode", "connection-contract", "provider", draft.path("provider").asText(), "connection",
                             draft.path("connection").asText()));
+                }
                 String q = input.path("question").asText(input.path("text").asText(""));
-                if (q.isBlank())
+                if (q.isBlank()) {
                     throw Data.bad("PREVIEW_QUESTION_REQUIRED");
+                }
                 var scope = Set.copyOf(Data.strings(draft.path("requiredScopes")));
                 var caller = new IntelligenceService.Caller(tenant, subject, scope, "preview");
                 return Data.JSON.valueToTree(Map.of("mode", "local-retrieval", "hits",
@@ -93,8 +95,9 @@ class ExecutionProbes {
 
             public JsonNode preview(String tenant, String user, String key, JsonNode draft, JsonNode input) {
                 Set<String> scopes = Set.copyOf(Data.strings(input.path("scopes")));
-                if (!scopes.containsAll(Data.strings(draft.path("requiredScopes"))))
+                if (!scopes.containsAll(Data.strings(draft.path("requiredScopes")))) {
                     return Data.JSON.valueToTree(Map.of("mode", "permission-check", "permitted", false));
+                }
                 var actor = new IntelligenceService.Caller(tenant, user, scopes, "preview");
                 var route = new IntentPipeline.Route("", Map.of(), "preview", "PLANNER", List.of());
                 var visible = catalog.bind(actor, UUID.randomUUID(), draft, route, e -> {

@@ -23,10 +23,13 @@ class ReviewLogin {
         String token = env.getProperty("PRODUCT_OIDC_TOKEN_URI", "");
         String client = env.getProperty("PRODUCT_OIDC_CLIENT_ID", "");
         if (!(auth.isBlank() && token.isBlank() && client.isBlank())
-            && (!https(auth) || !https(token) || client.isBlank()))
+            && (!https(auth) || !https(token) || client.isBlank())) {
             throw new IllegalArgumentException("Configure both HTTPS OIDC endpoints and the public client ID");
-        config = new Configuration(auth, token, client, env.getProperty("PRODUCT_OIDC_SCOPES", "openid research"),
-            env.getProperty("ledger.product.instance-id", ""), model.getModelName());
+        }
+        boolean accounts = env.matchesProfiles("accounts");
+        config = new Configuration(accounts ? "" : auth, accounts ? "" : token, accounts ? "" : client,
+            env.getProperty("PRODUCT_OIDC_SCOPES", "openid research"), env.getProperty("ledger.product.instance-id", ""),
+            model.getModelName(), accounts);
     }
 
     private boolean https(String value) {
@@ -43,5 +46,5 @@ class ReviewLogin {
      * 浏览器启动登录流程及展示模型名称使用的公开配置。
      */
     record Configuration(String authorizationUri, String tokenUri, String clientId, String scopes, String instanceId,
-                         String defaultModel) {}
+                         String defaultModel, boolean passwordLogin) {}
 }

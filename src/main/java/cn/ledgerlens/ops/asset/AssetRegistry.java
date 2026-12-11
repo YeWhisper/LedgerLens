@@ -53,21 +53,25 @@ public class AssetRegistry {
         for (var e : load(tenant, type)) {
             var node = e.candidate() != null && bucket(tenant, type, e.name(), subject) < e.rollout() ? e.candidate()
                 : e.stable();
-            if (node != null)
+            if (node != null) {
                 values.put(e.name(), node.deepCopy());
+            }
         }
         var override = preview.get();
-        if (override != null && override.tenant().equals(tenant) && override.type().equals(type))
+        if (override != null && override.tenant().equals(tenant) && override.type().equals(type)) {
             values.put(override.name(), override.body().deepCopy());
+        }
         return Collections.unmodifiableMap(values);
     }
 
     /** 已明确下线的同名内置资产须保持下线。草稿和未进首发灰度的用户继续使用发布前的行为。 */
     public Set<String> disabled(String tenant, String kind) {
         var names = new HashSet<String>();
-        for (var entry : load(tenant, kind))
-            if (entry.stable() == null && entry.candidate() == null)
+        for (var entry : load(tenant, kind)) {
+            if (entry.stable() == null && entry.candidate() == null) {
                 names.add(entry.name());
+            }
+        }
         return Set.copyOf(names);
     }
 
@@ -78,31 +82,38 @@ public class AssetRegistry {
         try {
             return operation.get();
         } finally {
-            if (previous == null)
+            if (previous == null) {
                 preview.remove();
-            else
+            } else {
                 preview.set(previous);
+            }
         }
     }
 
     private List<Entry> load(String tenant, String kind) {
-        if (!cached)
+        if (!cached) {
             return query(tenant, kind);
+        }
         var key = new Key(tenant, kind);
         synchronized (cache) {
             var batch = cache.get(key);
-            if (batch != null && System.nanoTime() - batch.loaded() < TimeUnit.SECONDS.toNanos(2))
+            if (batch != null && System.nanoTime() - batch.loaded() < TimeUnit.SECONDS.toNanos(2)) {
                 return batch.entries();
+            }
         }
         // Pub/Sub 失联或刷新与读取竞争时，旧配置最多保留两个秒级刷新窗口内的一次剩余 TTL。
         long began = System.nanoTime();
         var rows = query(tenant, kind);
         synchronized (cache) {
             var newer = cache.get(key);
-            if (newer != null && newer.loaded() > began)
+            if (newer != null && newer.loaded() > began) {
                 return newer.entries();
-            if (cache.size() >= 256)
-                cache.remove(cache.keySet().iterator().next());
+            }
+            if (cache.size() >= 256) {
+                var eldest = cache.keySet().iterator();
+                eldest.next();
+                eldest.remove();
+            }
             cache.put(key, new Batch(began, rows));
         }
         return rows;
@@ -127,8 +138,9 @@ public class AssetRegistry {
     }
 
     JsonNode parse(String s) {
-        if (s == null)
+        if (s == null) {
             return null;
+        }
         try {
             return json.readTree(s);
         } catch (JsonProcessingException e) {

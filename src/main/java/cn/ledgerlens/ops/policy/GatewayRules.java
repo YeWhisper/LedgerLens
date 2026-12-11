@@ -17,8 +17,9 @@ public final class GatewayRules {
 
     public static Decision evaluate(JsonNode config, String subject, String text) {
         for (JsonNode allowed : config.path("allowSubjects")) {
-            if (subject.equals(allowed.asText()))
+            if (subject.equals(allowed.asText())) {
                 return new Decision("pass", 0, List.of());
+            }
         }
         int total = 0;
         var matched = new ArrayList<String>();

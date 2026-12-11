@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE module PUBLIC "-//Checkstyle//DTD Checkstyle Configuration 1.3//EN"
+    "https://checkstyle.org/dtds/configuration_1_3.dtd">
+<module name="Checker">
+    <property name="charset" value="UTF-8"/>
+    <module name="FileTabCharacter"/>
+    <module name="NewlineAtEndOfFile"/>
+    <module name="TreeWalker">
+        <module name="PackageName"/>
+        <module name="TypeName"/>
+        <module name="MethodName"/>
+        <module name="ParameterName"/>
+        <module name="LocalVariableName"/>
+        <module name="MemberName"/>
+        <module name="ConstantName"/>
+        <module name="NeedBraces"/>
+        <module name="WhitespaceAfter"/>
+        <module name="EmptyCatchBlock">
+            <property name="commentFormat" value="(?!)"/>
+        </module>
+        <module name="MatchXpath">
+            <property name="query" value="//LITERAL_FINALLY//LITERAL_RETURN"/>
+            <message key="matchxpath.match" value="Do not return from finally."/>
+        </module>
+        <module name="MatchXpath">
+            <property name="query" value="//MODIFIERS/LITERAL_SYNCHRONIZED"/>
+            <message key="matchxpath.match" value="Use a private final lock."/>
+        </module>
+        <module name="MatchXpath">
+            <property name="query" value="//IDENT[@text='Executors'] | //VARIABLE_DEF[parent::OBJBLOCK]/TYPE/descendant::IDENT[@text='SimpleDateFormat' and not(ancestor::TYPE_ARGUMENT)]"/>
+            <message key="matchxpath.match" value="Use an explicit executor or DateTimeFormatter."/>
+        </module>
+        <module name="MatchXpath">
+            <property name="query" value="//LITERAL_SYNCHRONIZED[EXPR and not(EXPR/IDENT)]"/>
+            <message key="matchxpath.match" value="Use a dedicated named lock field."/>
+        </module>
+        <module name="MatchXpath">
+            <property name="query" value="//ANNOTATION[(IDENT | DOT/IDENT)[@text='Transactional'] and (not(ANNOTATION_MEMBER_VALUE_PAIR[IDENT[@text='rollbackFor'] and descendant::IDENT[@text='Exception' or @text='Throwable']]) or ANNOTATION_MEMBER_VALUE_PAIR/IDENT[@text='noRollbackFor' or @text='noRollbackForClassName'])]"/>
+            <message key="matchxpath.match" value="Roll back transactions for checked exceptions as well."/>
+        </module>
+        <module name="MatchXpath">
+            <property name="query" value="//METHOD_CALL[(IDENT | DOT/IDENT)[@text='toMap'] and count(ELIST/EXPR)=2]"/>
+            <message key="matchxpath.match" value="Specify the duplicate-key merge policy."/>
+        </module>
+    </module>
+</module>

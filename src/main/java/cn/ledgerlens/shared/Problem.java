@@ -12,12 +12,20 @@ public final class Problem extends RuntimeException {
     private final HttpStatus status;
 
     public Problem(HttpStatus status, String code) {
-        super(code);
+        this(status, code, null);
+    }
+
+    public Problem(HttpStatus status, String code, Throwable cause) {
+        super(code, cause);
         this.status = status;
     }
 
     public static Problem bad(String code) {
         return new Problem(HttpStatus.BAD_REQUEST, code);
+    }
+
+    public static Problem bad(String code, Throwable cause) {
+        return new Problem(HttpStatus.BAD_REQUEST, code, cause);
     }
 
     public static Problem missing() {

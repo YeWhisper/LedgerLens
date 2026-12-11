@@ -29,8 +29,9 @@ public class BizLogger {
     }
 
     public void modelTokens(io.agentscope.core.model.ChatUsage usage) {
-        if (usage == null)
+        if (usage == null) {
             return;
+        }
         meters.counter("ledgerlens.model.tokens", "direction", "input").increment(Math.max(0, usage.getInputTokens()));
         meters.counter("ledgerlens.model.tokens", "direction", "output")
             .increment(Math.max(0, usage.getOutputTokens()));
@@ -38,36 +39,44 @@ public class BizLogger {
 
     public Map<String, String> traceFields() {
         var span = tracer.currentSpan();
-        return span == null ? Map.of() : Map.of("traceId", span.context().traceId(), "spanId", span.context().spanId());
+        return span == null ? Map.of("traceId", FailureLog.currentId()) : Map.of("traceId", span.context().traceId(), "spanId", span.context().spanId());
     }
 
     public void record(BizEvent.Layer layer, String action, String outcome, Map<String, String> fields) {
         String traceId = fields == null ? null : fields.get("traceId"), spanId =
             fields == null ? null : fields.get("spanId");
         var span = tracer.currentSpan();
-        if (span != null) {
+        if (span != null && (traceId == null || traceId.equals(span.context().traceId()))) {
             traceId = span.context().traceId();
-            spanId = span.context().spanId();
+            if (spanId == null) {
+                spanId = span.context().spanId();
+            }
+        }
+        if (traceId == null) {
+            traceId = FailureLog.currentId();
         }
         var safeFields = new LinkedHashMap<String, String>();
-        if (fields != null)
+        if (fields != null) {
             fields.forEach((key, value) -> {
                 if (key != null && !key.equals("traceId") && !key.equals(
                     "spanId") && value != null && safeFields.size() < 48) {
                     safeFields.put(key, value.length() > 1000 ? value.substring(0, 1000) : value);
                 }
             });
+        }
         var event = new BizEvent(java.time.Instant.now(), layer, action, outcome, traceId, spanId, safeFields);
         meters.counter("ledgerlens.business", "layer", layer.name(), "action", action, "outcome", outcome).increment();
         var log = LOG.atInfo().addKeyValue("layer", layer.name()).addKeyValue("action", action)
             .addKeyValue("outcome", outcome).addKeyValue("traceId", traceId).addKeyValue("spanId", spanId);
         safeFields.forEach(log::addKeyValue);
-        log.log("Business event");
+        log.log("Business event traceId={}", traceId);
         for (var provider : providers) {
             try {
                 provider.accept(event);
             } catch (RuntimeException ex) {
-                LOG.warn("Business log provider failed ({})", ex.getClass().getSimpleName());
+                try (var trace = FailureLog.bind(traceId)) {
+                    FailureLog.warn(BizLogger.class, ex, "Business log provider failed");
+                }
             }
         }
     }

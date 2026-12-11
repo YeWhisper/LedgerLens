@@ -1,5 +1,6 @@
 package cn.ledgerlens.intelligence.connector;
 
+import cn.ledgerlens.observability.FailureLog;
 import cn.ledgerlens.intelligence.Data;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -33,14 +34,18 @@ public class EnterpriseTools {
             for (String event : r.body().replace("\r\n", "\n").split("\n\n")) {
                 var data = event.lines().filter(x -> x.startsWith("data:")).map(x -> x.substring(5).strip())
                     .reduce((a, b) -> a + "\n" + b).orElse("");
-                if (!data.isBlank())
+                if (!data.isBlank()) {
                     replies.add(Data.parse(data));
+                }
             }
-        } else
+        } else {
             replies.add(r.json());
-        for (var node : replies)
-            if (node.path("id").isInt() && node.path("id").asInt() == id && node.has("result"))
+        }
+        for (var node : replies) {
+            if (node.path("id").isInt() && node.path("id").asInt() == id && node.has("result")) {
                 return node.get("result");
+            }
+        }
         throw Data.unavailable("MCP_INVALID_RESPONSE");
     }
 
@@ -48,26 +53,32 @@ public class EnterpriseTools {
         String kind = tool.path("kind").asText("API");
         Duration d = Duration.ofSeconds(timeout);
         String conn = tool.path("connection").asText(), path = tool.path("path").asText();
-        if (kind.equals("MCP"))
+        if (kind.equals("MCP")) {
             return mcp(conn, path, tool.path("operation").asText(), args, caller, invocationId, d, false);
+        }
         Map<String, ?> body = args;
         if (kind.equals("SCRIPT")) {
             String script = tool.path("operation").asText();
-            if (!script.matches("[a-z][a-z0-9_-]{0,63}"))
+            if (!script.matches("[a-z][a-z0-9_-]{0,63}")) {
                 throw Data.bad("INVALID_SCRIPT_ID");
+            }
             body = Map.of("scriptId", script, "input", args);
-        } else if (!kind.equals("API"))
+        } else if (!kind.equals("API")) {
             throw Data.bad("UNKNOWN_TOOL_KIND");
+        }
         return Data.cut(http.send(conn, path, caller, tool.path("method").asText("POST"), body,
             Map.of("Idempotency-Key", invocationId), d).body(), 12000);
     }
 
     void probe(JsonNode tool, Caller who) {
-        if (!"MCP".equals(tool.path("kind").asText()))
+        if (!"MCP".equals(tool.path("kind").asText())) {
             throw Data.bad("MCP_REQUIRED");
-        for (var scope : tool.path("requiredScopes"))
-            if (!who.scopes().contains(scope.asText()))
+        }
+        for (var scope : tool.path("requiredScopes")) {
+            if (!who.scopes().contains(scope.asText())) {
                 throw Data.denied();
+            }
+        }
         mcp(tool.path("connection").asText(), tool.path("path").asText(), tool.path("operation").asText(), Map.of(),
             who, "probe", Duration.ofSeconds(3), true);
     }
@@ -78,8 +89,9 @@ public class EnterpriseTools {
             Map.of("name", "ledgerlens", "version", "2")));
         var hello = http.send(conn, path, c, "POST", init, Map.of(), d);
         String protocol = rpcResult(hello, 1).path("protocolVersion").asText();
-        if (!Set.of("2025-03-26", "2025-06-18", "2025-11-25").contains(protocol))
+        if (!Set.of("2025-03-26", "2025-06-18", "2025-11-25").contains(protocol)) {
             throw Data.unavailable("MCP_PROTOCOL_MISMATCH");
+        }
         var headers = new HashMap<String, String>();
         hello.headers().firstValue("Mcp-Session-Id").ifPresent(v -> headers.put("Mcp-Session-Id", v));
         headers.put("MCP-Protocol-Version", protocol);
@@ -91,22 +103,28 @@ public class EnterpriseTools {
             for (int page = 0; page < 12; page++) {
                 var list = rpc(2 + page, "tools/list", cursor.isEmpty() ? Map.of() : Map.of("cursor", cursor));
                 var data = rpcResult(http.send(conn, path, c, "POST", list, headers, d), 2 + page);
-                for (var candidate : data.path("tools"))
-                    if (operation.equals(candidate.path("name").asText()))
+                for (var candidate : data.path("tools")) {
+                    if (operation.equals(candidate.path("name").asText())) {
                         found = true;
+                    }
+                }
                 cursor = data.path("nextCursor").asText("");
-                if (found || cursor.isEmpty())
+                if (found || cursor.isEmpty()) {
                     break;
+                }
             }
-            if (!found)
+            if (!found) {
                 throw Data.unavailable("MCP_TOOL_NOT_ADVERTISED");
-            if (probe)
+            }
+            if (probe) {
                 return "AVAILABLE";
+            }
             headers.put("Idempotency-Key", id);
             var call = rpc(20, "tools/call", Map.of("name", operation, "arguments", args));
             var result = rpcResult(http.send(conn, path, c, "POST", call, headers, d), 20);
-            if (result.path("isError").asBoolean())
+            if (result.path("isError").asBoolean()) {
                 throw Data.unavailable("MCP_TOOL_FAILED");
+            }
             return Data.cut(
                 Data.json(result.has("structuredContent") ? result.get("structuredContent") : result.path("content")),
                 12000);
@@ -114,7 +132,9 @@ public class EnterpriseTools {
             if (headers.containsKey("Mcp-Session-Id")) {
                 try {
                     http.send(conn, path, c, "DELETE", Map.of(), headers, d);
-                } catch (RuntimeException ignored) {/* 如服务端不支持主动关闭，按其 TTL 回收。 */}
+                } catch (RuntimeException failure) {
+                    FailureLog.warn(EnterpriseTools.class, failure, "MCP session close failed, remote TTL will release it");
+                }
             }
         }
     }

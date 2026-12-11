@@ -1,0 +1,7 @@
+# 自管账号模式。数据库由 Spring DataSource 连接，Flyway 在本机启动时建表。
+server.address: ${BIND_ADDRESS:127.0.0.1}
+spring.flyway.enabled: ${DB_MIGRATE_ON_START:true}
+ledger:
+  issuer: ${JWT_ISSUER:https://accounts.ledgerlens.invalid}
+  accounts:
+    directory: ${LEDGER_ACCOUNTS_DIR:${user.home}/.ledgerlens/accounts}

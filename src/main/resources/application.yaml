@@ -1,4 +1,7 @@
 spring:
+  config:
+    import: "optional:file:./config/deepseek/application.yaml"
+  reactor.context-propagation: auto
   application:
     name: ledgerlens
   servlet.multipart:
@@ -6,9 +9,9 @@ spring:
     max-request-size: 13MB
   flyway.enabled: false
   datasource:
-    url: ${DB_URL}
-    username: ${DB_USER}
-    password: ${DB_PASSWORD}
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/postgres}
+    username: ${DB_USER:postgres}
+    password: ${DB_PASSWORD:1234}
     hikari:
       maximum-pool-size: 12
       connection-timeout: 3000
@@ -43,6 +46,10 @@ management:
     show-details: never
 logging.level.io.agentscope: OFF
 ledger:
+  deepseek:
+    # 本机密钥来自上面导入的文件，部署时可设置同名环境变量。
+    api-key: ${DEEPSEEK_API_KEY:}
+    model: deepseek-flash
   model.max-concurrent-calls: ${MODEL_MAX_CONCURRENT_CALLS:8}
   issuer: ${JWT_ISSUER}
   audience: ${JWT_AUDIENCE:ledgerlens}

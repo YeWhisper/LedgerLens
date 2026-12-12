@@ -31,7 +31,9 @@ export async function request(path, { method = 'GET', json, body, headers, signa
   const reason = problem.code || problem.detail || problem.message
   const fallback = { 401: '登录已失效，请重新登录。', 403: '当前账号无权执行此操作。',
     404: '记录不存在或不可见。', 409: '数据已变更，请刷新后重试。', 413: '文件超过服务允许的大小。' }
-  throw new Error(errors[reason] || fallback[response.status] || reason || ('请求失败，HTTP ' + response.status))
+  const error = new Error(errors[reason] || fallback[response.status] || reason || ('请求失败，HTTP ' + response.status))
+  error.status = response.status
+  throw error
 }
 
 export async function api(path, options) {

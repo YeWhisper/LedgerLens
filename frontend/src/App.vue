@@ -10,7 +10,7 @@ const pages = [
   { id: 'operations', name: '配置运营', scopes: ['ops'], view: defineAsyncComponent(() => import('./operations/OperationsPage.vue')) }
 ]
 const user = ref(null)
-const config = ref({})
+const config = ref(null)
 const token = ref('')
 const username = ref('')
 const password = ref('')
@@ -41,17 +41,25 @@ async function sso() {
   catch (failure) { error.value = failure.message }
 }
 
-onMounted(async () => {
-  window.addEventListener('hashchange', syncRoute)
-  window.addEventListener('ledger-session-expired', expired)
+async function initialize() {
+  loading.value = true
+  error.value = ''
   try {
     const response = await fetch('/review/config', { cache: 'no-store' })
-    if (response.ok) config.value = await response.json()
+    if (!response.ok || !response.headers.get('content-type')?.includes('json')) {
+      throw new Error('无法读取后端登录配置，请检查后端连接后重试。')
+    }
+    config.value = await response.json()
     await acceptCallback(config.value)
     syncRoute()
     if (readToken()) user.value = await api('/v1/session')
   } catch (failure) { error.value = failure.message }
   finally { loading.value = false }
+}
+onMounted(() => {
+  window.addEventListener('hashchange', syncRoute)
+  window.addEventListener('ledger-session-expired', expired)
+  void initialize()
 })
 onUnmounted(() => {
   window.removeEventListener('hashchange', syncRoute)
@@ -65,21 +73,21 @@ onUnmounted(() => {
       <div class="brand"><b class="mark">衡</b> 澄衡 <small>LedgerLens</small></div>
       <div class="cover-body">
         <h1>投研复核工作台</h1>
-        <p>从一份估值表开始，核对持仓、制度依据和复核意见。</p>
-        <div class="sample">
-          <div class="sample-title"><strong>单一持仓限额</strong><span>示例 · 30%</span></div>
-          <div class="sample-row"><span>证券</span><span>市值 / 元</span><span>检查结论</span></div>
-          <div class="sample-row"><b>AAA</b><span>300.04</span><b class="gold">超限</b></div>
-          <div class="sample-row"><b>BBB</b><span>300.00</span><span>限额内</span></div>
-          <small>组合总市值 1,000.00 元，两笔持仓相差 4 分钱。</small>
-        </div>
+        <p>核对持仓限额，查阅制度依据，跟踪每一份报告的复核进度。</p>
+        <svg class="cover-figure" viewBox="0 0 520 156" aria-hidden="true" fill="none">
+          <path stroke="currentColor" opacity=".26" d="M0 24H520M0 64H520M0 104H520M0 144H520"/>
+          <path stroke="currentColor" stroke-width="2" d="M0 136L52 109 83 116 144 70 191 82 231 49 285 69 330 57 369 72 428 31 464 38 520 8"/>
+          <path stroke="#e3be7a" stroke-width="2" d="M0 142L52 132 83 136 144 115 191 118 231 102 285 107 330 92 369 95 428 77 464 80 520 54"/>
+        </svg>
       </div>
     </aside>
     <main class="login">
       <h2>登录工作台</h2>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
-      <button v-if="config.clientId" class="primary" :disabled="loading" @click="sso">使用机构账号登录</button>
-      <form class="stack" @submit.prevent="connect">
+      <p v-if="!config && loading" role="status">正在连接工作台…</p>
+      <button v-if="!config && !loading" @click="initialize">重新连接</button>
+      <button v-if="config?.clientId" class="primary" :disabled="loading" @click="sso">使用机构账号登录</button>
+      <form v-if="config" class="stack" @submit.prevent="connect">
         <template v-if="config.passwordLogin">
           <label>账号<input v-model="username" name="username" autocomplete="username" maxlength="120" required></label>
           <label>密码<input v-model="password" name="password" type="password" autocomplete="current-password" required></label>
@@ -97,8 +105,8 @@ onUnmounted(() => {
       </nav>
       <div class="account"><strong>{{ user.user }}</strong><span>{{ user.tenant }}</span><button @click="logout">退出登录</button></div>
     </aside>
-    <main class="workspace">
-      <div class="topline"><span>澄衡工作台 / {{ active?.name }}</span><span>{{ config.defaultModel }}</span></div>
+    <main class="workspace" :class="{ 'assistant-workspace': active?.id === 'assistant' }">
+      <div class="topline"><span>澄衡工作台</span><span v-if="config.defaultModel">默认模型　{{ config.defaultModel }}</span></div>
       <component v-if="active" :is="active.view" :key="active.id" :user="user" />
       <p v-else>当前账号尚无工作台权限。</p>
     </main>

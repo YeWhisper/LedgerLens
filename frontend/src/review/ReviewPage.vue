@@ -31,7 +31,10 @@ async function load(append = false, preferred = selected.value) {
     if (current.signal.aborted) return
     rows.value = append ? [...rows.value, ...page.items] : page.items
     next.value = page.next
-    if (!append && selected.value === selectionAtStart) selected.value = preferred || rows.value[0]?.id || null
+    if (!append && selected.value === selectionAtStart) {
+      const keepSelection = preferred && (!inbox.value || rows.value.some(row => row.id === preferred))
+      selected.value = keepSelection ? preferred : rows.value[0]?.id || null
+    }
   } catch (e) { if (!current.signal.aborted) error.value = e.message }
   finally { if (!current.signal.aborted) loading.value = false }
 }
@@ -52,7 +55,10 @@ function submitted(id) {
 function changed(detail) {
   const row = rows.value.find(item => item.id === detail.id)
   if (row) row.status = detail.status
-  if (inbox.value && detail.status !== 'DRAFT') rows.value = rows.value.filter(item => item.id !== detail.id)
+  if (inbox.value && detail.status !== 'DRAFT') {
+    rows.value = rows.value.filter(item => item.id !== detail.id)
+    if (selected.value === detail.id) selected.value = rows.value[0]?.id || null
+  }
 }
 </script>
 <template>

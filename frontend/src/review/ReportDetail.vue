@@ -30,10 +30,14 @@ async function reload() {
   finally { reading.value = false }
 }
 async function decide(decision) {
-  if (!canReview.value || saving.value || !reason.value.trim()) return
+  if (!canReview.value || saving.value || reading.value || !reason.value.trim()) return
   saving.value = true
   try {
-    await api(path + '/review', { method: 'POST', signal: live.signal, json: { decision, reason: reason.value.trim() } })
+    const reviewed = await api(path + '/review', { method: 'POST', signal: live.signal, json: { decision, reason: reason.value.trim() } })
+    if (live.signal.aborted) return
+    // 审批已提交。即使后续刷新时间线失败，也不能让页面再次提交相同决定。
+    data.value.status = reviewed.status
+    emit('changed', reviewed)
     reason.value = ''
     await reload()
   } catch (e) { if (!live.signal.aborted) error.value = e.message }

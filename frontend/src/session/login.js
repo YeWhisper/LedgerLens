@@ -23,6 +23,7 @@ export async function loginWithPassword(username, password) {
   if (response.status === 429) throw new Error('登录请求较多，请稍后再试。')
   if (!response.ok) throw new Error('暂时无法登录工作台。')
   const grant = await response.json()
+  if (typeof grant.access_token !== 'string' || !grant.access_token) throw new Error('登录响应没有访问令牌。')
   saveToken(grant.access_token)
 }
 

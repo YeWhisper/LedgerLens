@@ -2,7 +2,7 @@
 :root {
   font-family: Inter, "Microsoft YaHei UI", "PingFang SC", sans-serif;
   color: #202e2b;
-  background: #f5f6f2;
+  background: #f5f7f5;
   font-size: 15px;
   line-height: 1.6;
   --brand: #105246;
@@ -53,27 +53,24 @@ small, .meta, .muted, .empty, .page-head p { color: var(--muted); }
 .cover-body { max-width: 32rem; margin: auto 0; }
 .cover h1 { font-size: clamp(2rem, 4vw, 3.6rem); }
 .cover p { margin: 1.2rem 0 2.8rem; color: #d0ddd3; }
-.sample { padding: 1.4rem; background: #194c40; border-top: 3px solid #c5ad74; }
-.sample-title, .sample-row { display: flex; justify-content: space-between; align-items: baseline; }
-.sample-title { margin-bottom: 1.2rem; }
-.sample-title span, .sample small { color: #d3dfd3; font-size: .84rem; }
-.sample-row { display: grid; grid-template-columns: 1fr 1fr 1fr; padding: .55rem 0; border-top: 1px solid #487064; font-variant-numeric: tabular-nums; }
-.sample-row :last-child { text-align: right; }
-.gold { color: #efd299; }
-.sample small { display: block; margin-top: .7rem; }
+.cover-figure { display: block; width: 100%; color: #90ccb6; }
 .login { align-self: center; width: min(31rem, 100%); margin: 0 auto; padding: 2.5rem; }
-.login h2 { font-size: 2rem; }
+.login h2 { font-size: 1.8rem; }
+.login input, .login button { min-height: 3rem; border-radius: 7px; }
+.login > button { width: 100%; }
+.login form { gap: 1.35rem; }
 .login > * + * { margin-top: 1.2rem; }
 .shell { min-height: 100vh; display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); }
-.rail { padding: 1.6rem 1rem; display: flex; flex-direction: column; gap: 2.5rem; }
+.rail { position: sticky; top: 0; height: 100dvh; overflow-y: auto; padding: 1.6rem 1rem; display: flex; flex-direction: column; gap: 2.5rem; }
 .rail nav { display: grid; gap: .4rem; }
 .rail nav a { display: block; padding: .7rem .9rem; border-radius: 5px; text-decoration: none; color: #d7e5dc; }
 .rail nav a[aria-current], .rail nav a:hover { color: white; background: #2a584b; }
+.rail nav a[aria-current] { box-shadow: inset 3px 0 #e3be7a; font-weight: 650; }
 .account { margin-top: auto; border-top: 1px solid #487064; padding: 1rem .3rem 0; display: grid; gap: .2rem; overflow-wrap: anywhere; }
 .account span { color: #c3d4c6; font-size: .85rem; }
 .account button { width: fit-content; padding: .2rem 0; color: #d7e5dc; border: 0; background: transparent; }
 .account button:hover:not(:disabled) { color: #fff; background: transparent; text-decoration: underline; }
-.workspace { width: 100%; max-width: 102rem; margin-inline: auto; padding: 1.3rem clamp(1.2rem, 3vw, 3.5rem) 3rem; }
+.workspace { min-width: 0; width: 100%; max-width: 102rem; margin-inline: auto; padding: 1.3rem clamp(1.2rem, 3vw, 3.5rem) 3rem; }
 .topline { border-bottom: 1px solid var(--line); padding-bottom: .9rem; color: var(--muted); font-size: .8rem; }
 .page-head { margin: 2rem 0 1.5rem; flex-wrap: wrap; }
 .page-head p { margin-top: .45rem; }
@@ -115,27 +112,25 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .tool-approval { margin-top: 1rem; padding: 1rem; }
 .code, pre { font: .9rem/1.6 Consolas, monospace; }
 pre { margin: 0; padding: .8rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #f3f6f2; }
-.turn { border-top: 1px solid var(--line); padding-top: .7rem; }
-.turn p { white-space: pre-wrap; overflow-wrap: anywhere; margin: .35rem 0 .8rem; }
-.reply, .prompt { padding: .9rem 1rem; background: #f2f6f1; border-radius: 4px; }
-.prompt p { margin-bottom: .65rem; }
-.bar-row { display: grid; grid-template-columns: 1fr 2fr 1fr; gap: .5rem; align-items: center; }
-meter { width: 100%; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; clip-path: inset(50%); overflow: hidden; }
 .intent-branch { padding-left: .7rem; border-left: 2px solid var(--line); }
 .intent-node { display: grid; gap: .7rem; margin-bottom: .8rem; }
 @media (max-width: 900px) {
-  .shell { grid-template-columns: 1fr; }
-  .rail { padding: .7rem 1rem; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem; }
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .rail { position: static; height: auto; overflow: visible; padding: .7rem 1rem; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem; }
   .rail nav, .account { display: flex; align-items: center; gap: .5rem; }
   .rail nav a { padding: .4rem .6rem; }
   .account { margin: 0; border: 0; padding: 0; }
 }
 @media (max-width: 680px) {
   .entrance, .split, .form-grid { grid-template-columns: 1fr; }
-  .cover { padding: 1.5rem; gap: 2rem; }
+  .entrance { grid-template-rows: auto 1fr; }
+  .cover { padding: 1.5rem; gap: 1.7rem; }
+  .cover-figure { display: none; }
+  .cover h1 { font-size: 1.65rem; }
   .cover p { margin: .6rem 0 1rem; }
   .login { padding: 1.5rem; }
-  .rail nav { order: 3; width: 100%; }
+  .rail nav { order: 3; width: 100%; overflow-x: auto; white-space: nowrap; }
   .rail .brand small { display: none; }
   .page-head { margin: 1.3rem 0; }
   .workspace { padding: 1rem; }

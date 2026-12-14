@@ -1,6 +1,14 @@
+<script>
+import MarkdownIt from 'markdown-it'
+
+const markdown = new MarkdownIt({ html: false, breaks: true })
+</script>
+
 <script setup>
 import { computed, ref } from 'vue'
+import ResearchEvidence from '../shared/ResearchEvidence.vue'
 const props = defineProps({ turn: { type: Object, required: true } })
+const answerHtml = computed(() => markdown.render(props.turn.answer))
 const progress = computed(() => {
   const row = props.turn
   if (row.state === 'FAILED') return '执行失败'
@@ -31,7 +39,9 @@ const maximum = computed(() => Math.max(1, ...(props.turn.widget?.rows || []).ma
       <div class="answer-byline"><strong>澄衡</strong><span v-if="progress" role="status">{{ progress }}</span>
         <button v-if="turn.answer && turn.state === 'DONE'" type="button" class="link" @click="copyAnswer" @blur="copyStatus = ''">{{ copyStatus || '复制回答' }}</button>
       </div>
-      <p v-if="turn.answer" class="answer-text" :class="{ streaming: turn.connection === 'live' && !turn.step && turn.state === 'RUNNING' }">{{ turn.answer }}</p>
+      <div v-if="turn.answer" class="answer-text" :class="{ streaming: turn.connection === 'live' && !turn.step && turn.state === 'RUNNING' }"
+        v-html="answerHtml"></div>
+      <ResearchEvidence v-if="turn.investigation" :data="turn.investigation" :answer="turn.state === 'DONE' ? turn.answer : ''" />
       <p v-if="turn.connection === 'paused'" class="notice">请将运行编号交给复核员，审批后页面会自动继续。<br>运行编号　<code>{{ turn.runId }}</code></p>
       <figure v-if="turn.widget?.rows?.length" class="answer-chart">
         <figcaption>{{ turn.widget.caption }}</figcaption>

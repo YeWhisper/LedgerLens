@@ -19,20 +19,29 @@
 .suggestion span { color: var(--muted); }
 .chat-turn { max-width: 52rem; margin-inline: auto; }
 .answer-byline button { margin-left: auto; }
-.answer-text.streaming::after { display: inline-block; content: ""; width: .48em; height: .95em;
+.answer-text.streaming > p:last-child::after { display: inline-block; content: ""; width: .48em; height: .95em;
   margin-inline-start: .15em; vertical-align: -.08em; background: var(--brand); }
 @media (prefers-reduced-motion: no-preference) {
-  .answer-text.streaming::after { animation: blink 1s ease-in-out infinite alternate; }
+  .answer-text.streaming > p:last-child::after { animation: blink 1s ease-in-out infinite alternate; }
 }
 @keyframes blink { to { opacity: .25; } }
 .chat-turn + .chat-turn { margin-top: 1.8rem; }
-.user-message, .answer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.user-message, .answer-text { overflow-wrap: anywhere; }
 .user-message { margin-left: auto; max-width: 85%; width: fit-content; border-radius: 12px 12px 3px 12px;
-  background: var(--pale); padding: .65rem 1rem; }
+  background: var(--pale); padding: .65rem 1rem; white-space: pre-wrap; }
 .answer { margin-top: 1.15rem; }
 .answer-byline { color: var(--brand); display: flex; gap: .7rem; align-items: baseline; margin-bottom: .4rem; }
 .answer-byline span { font-size: .8rem; color: var(--muted); }
-.answer-text { line-height: 1.85; }
+.answer-text { line-height: 1.85; overflow-x: auto; }
+.answer-text > * { margin-block: 0; }
+.answer-text > * + * { margin-block-start: .65rem; }
+.answer-text h1 { font-size: 1.35rem; letter-spacing: normal; }
+.answer-text :is(ul, ol) { padding-inline-start: 1.6em; }
+.answer-text blockquote { margin-inline: 0; border-inline-start: 3px solid var(--line); padding-inline-start: .8rem; color: var(--muted); }
+.answer-text a { color: var(--brand); }
+.answer-text :not(pre) > code { padding: .1em .3em; border-radius: 3px; background: var(--pale); }
+.answer-text :is(th, td) { text-align: start; white-space: normal; }
+.answer-text img { max-width: 100%; height: auto; }
 .turn-details { margin-top: .7rem; font-size: .85rem; }
 .turn-details ol, .turn-details ul { margin: .4rem 0; padding-left: 1.5rem; }
 .answer-chart { max-width: 34rem; margin-top: .85rem; }

@@ -6,6 +6,7 @@ const props = defineProps({ user: { type: Object, required: true } })
 const emit = defineEmits(['close', 'submitted'])
 const form = reactive({ portfolio: '', asOf: today(), currency: 'CNY', sourceRef: '', policyRef: '', limitPct: '30.00', csv: '' })
 const busy = ref(false)
+const workflow = ref('HOLDINGS_REVIEW')
 const error = ref('')
 const controller = new AbortController()
 onUnmounted(() => controller.abort())
@@ -37,7 +38,7 @@ async function submit() {
     if (!snapshot.limitPct.trim() || Number(snapshot.limitPct) < 0.01 || Number(snapshot.limitPct) > 100) {
       throw new Error('单一持仓限额须在 0.01% 到 100% 之间。')
     }
-    const id = await submitPortfolio(props.user, { ...snapshot, positions: parsePositions(csv) }, controller.signal)
+    const id = await submitPortfolio(props.user, { ...snapshot, positions: parsePositions(csv) }, controller.signal, workflow.value)
     emit('submitted', id)
   } catch (e) { if (!controller.signal.aborted) error.value = e.message }
   finally { busy.value = false }
@@ -53,8 +54,13 @@ async function submit() {
         <label>币种<input v-model.trim="form.currency" pattern="[A-Z]{3}" maxlength="3" required></label>
         <label>单一持仓限额（%）<input v-model="form.limitPct" inputmode="decimal" pattern="(100([.]0{1,2})?|([0-9]{1,2})([.][0-9]{1,2})?)" required></label>
         <label>估值来源<input v-model.trim="form.sourceRef" maxlength="120" required></label>
-        <label>制度依据<input v-model.trim="form.policyRef" maxlength="80" required></label>
+        <label>制度依据<input v-model.trim="form.policyRef" maxlength="80" placeholder="与已发布的制度编号一致" required></label>
       </div>
+      <label>检查方式<select v-model="workflow">
+        <option value="HOLDINGS_REVIEW">智能持仓检查 · 由模型选择工具</option>
+        <option value="REVIEW_PACKET">标准复核包 · 固定核算总市值和集中度</option>
+      </select></label>
+      <small class="muted">跨期研究需两期报告都包含总市值和集中度。请保持组合名称、币种一致，并先签核基准期报告。</small>
       <label>持仓明细<textarea v-model="form.csv" rows="7" required placeholder="证券代码,市值"></textarea></label>
       <div class="actions"><label class="file">导入 CSV<input type="file" accept=".csv,text/csv" @change="fileChanged"></label><button type="button" @click="example">填入示例</button></div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>

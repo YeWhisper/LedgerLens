@@ -18,7 +18,8 @@ const loading = ref(true)
 const error = ref('')
 const route = ref('')
 const allowed = computed(() => pages.filter(page => page.scopes.some(scope => user.value?.scopes.includes(scope))))
-const active = computed(() => allowed.value.find(page => page.id === route.value) || allowed.value[0])
+const linkedReport = computed(() => /^review\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(route.value)?.[1])
+const active = computed(() => allowed.value.find(page => page.id === (linkedReport.value ? 'review' : route.value)) || allowed.value[0])
 function syncRoute() { route.value = location.hash.slice(1) }
 function logout() { clearToken(); user.value = null; token.value = ''; error.value = '' }
 function expired() { logout(); error.value = '登录已过期，请重新登录。' }
@@ -107,7 +108,8 @@ onUnmounted(() => {
     </aside>
     <main class="workspace" :class="{ 'assistant-workspace': active?.id === 'assistant' }">
       <div class="topline"><span>澄衡工作台</span><span v-if="config.defaultModel">默认模型　{{ config.defaultModel }}</span></div>
-      <component v-if="active" :is="active.view" :key="active.id" :user="user" />
+      <component v-if="active" :is="active.view" :key="linkedReport || active.id" :user="user"
+        v-bind="linkedReport && active.id === 'review' ? { initialRun: linkedReport } : {}" />
       <p v-else>当前账号尚无工作台权限。</p>
     </main>
   </div>

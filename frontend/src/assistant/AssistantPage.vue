@@ -18,6 +18,7 @@ const historyOpen = ref(false)
 const composer = ref(null)
 const threadTitle = computed(() => threads.value.find(item => item.id === threadId.value)?.title || turns.value[0]?.question)
 const active = computed(() => turns.value.at(-1))
+const subject = computed(() => turns.value.find(row => row.investigation)?.investigation.selection)
 const waiting = computed(() => ['PAUSED', 'QUEUED', 'RUNNING'].includes(active.value?.state))
 const canResume = computed(() => phase.value === 'idle' && waiting.value)
 function scrollToLatest() {
@@ -74,7 +75,7 @@ watch(() => [turns.value.length, active.value?.answer, active.value?.step, activ
         </div>
         <div v-else-if="!turns.length" class="conversation-empty">
           <h2>今天想核对什么？</h2>
-          <p class="muted">可以直接询问制度，也可以在下方关联报告快照或参考文档。</p>
+          <p class="muted">研究持仓变化，请从<a href="#review">持仓复核</a>选择报告和历史基准，再带入两期估值与制度原文。</p>
           <button v-for="example in examples" :key="example" class="suggestion" @click="composer?.useExample(example)">
             {{ example }}<span aria-hidden="true">↗</span>
           </button>
@@ -85,7 +86,12 @@ watch(() => [turns.value.length, active.value?.answer, active.value?.step, activ
         <button v-if="!followBottom && turns.length" class="link" @click="scrollToLatest">跳到最新消息 ↓</button>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <button v-if="canResume" @click="resume">继续接收回复</button>
-        <MessageComposer ref="composer" :disabled="phase !== 'idle' || waiting" :phase="phase" @send="submit" />
+        <div v-if="subject" class="actions">
+          <small>{{ subject.current.portfolio }} · {{ subject.change.instrument }} · {{ subject.previous.asOf }} → {{ subject.current.asOf }}</small>
+          <button class="link" :disabled="phase !== 'idle' || waiting" @click="composer?.useExample('如果仍沿用基准期的限额，本次判定会改变吗？')">按原限额复算</button>
+          <button class="link" :disabled="phase !== 'idle' || waiting" @click="composer?.useExample('适用制度对报备时限、审批人和例外情况有哪些要求？逐项列明条款。')">追问报备与审批</button>
+        </div>
+        <MessageComposer ref="composer" :disabled="phase !== 'idle' || waiting" :focused="!!subject" :phase="phase" @send="submit" />
       </div>
     </section>
   </div>

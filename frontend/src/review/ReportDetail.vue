@@ -3,6 +3,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../shared/http.js'
 import { statuses } from './portfolio.js'
+import HoldingChanges from './HoldingChanges.vue'
 const props = defineProps({ id: { type: String, required: true }, user: { type: Object, required: true } })
 const emit = defineEmits(['changed'])
 const path = '/v1/runs/' + props.id
@@ -56,6 +57,8 @@ onUnmounted(() => { live.abort(); clearTimeout(timer) })
       <div class="metrics"><div><small>组合总市值 · {{ data.currency }}</small><strong>{{ data.total ?? '待计算' }}</strong></div>
         <div><small>单一持仓限额</small><strong>{{ data.limitPct }}%</strong></div></div>
       <p v-if="data.message">{{ data.message }}</p>
+      <HoldingChanges v-if="data.checked && data.total && data.owner === user.user && user.scopes.includes('research')
+        && ['DRAFT', 'APPROVED'].includes(data.status)" :id="id" :user="user" />
       <div class="table-wrap"><table><caption>持仓明细</caption><thead><tr><th>证券</th><th>市值</th><th>权重</th><th>限额检查</th></tr></thead>
         <tbody><tr v-for="p in data.holdings" :key="p.instrument"><th>{{ p.instrument }}</th><td>{{ p.marketValue }}</td>
           <td>{{ p.weightPct == null ? '—' : p.weightPct + '%' }}</td><td :class="{ danger: p.exceedsLimit }">{{ p.exceedsLimit == null ? '待检查' : p.exceedsLimit ? '超限' : '限额内' }}</td></tr></tbody></table></div>

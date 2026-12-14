@@ -25,10 +25,10 @@ export function parsePositions(csv) {
   })
 }
 
-export async function submitPortfolio(user, snapshot, signal) {
+export async function submitPortfolio(user, snapshot, signal, workflow = 'HOLDINGS_REVIEW') {
   const key = 'ledgerlens.workbench.pending.' + JSON.stringify([user.tenant, user.user])
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(snapshot)))
-  const signature = Array.from(new Uint8Array(hash)).join('.')
+  const signature = Array.from(new Uint8Array(hash)).join('.') + (workflow === 'HOLDINGS_REVIEW' ? '' : '.' + workflow)
   let pending = JSON.parse(sessionStorage.getItem(key) || 'null')
   // 创建快照与提交检查是两个请求。网络中断后重用两个编号，只保存指纹，不缓存持仓明细。
   if (pending?.signature !== signature) {
@@ -37,7 +37,7 @@ export async function submitPortfolio(user, snapshot, signal) {
   }
   await api('/v1/snapshots/' + pending.snapshotId, { method: 'PUT', json: snapshot, signal })
   const run = await api('/v1/runs', { method: 'POST', signal, headers: { 'Idempotency-Key': pending.requestKey },
-    json: { snapshotId: pending.snapshotId, workflow: 'HOLDINGS_REVIEW', question: '请汇总组合市值并检查持仓集中度' } })
+    json: { snapshotId: pending.snapshotId, workflow, question: '请汇总组合市值并检查持仓集中度' } })
   sessionStorage.removeItem(key)
   return run.id
 }

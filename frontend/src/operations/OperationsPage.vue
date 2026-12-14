@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../shared/http.js'
 import { names, examples } from './catalog.js'
 import IntentNodes from './IntentNodes.vue'
+import PolicyEditor from './PolicyEditor.vue'
 const assets = ref([])
 const filter = ref('')
 const detail = ref(null)
@@ -25,6 +26,15 @@ const signal = live.signal
 onUnmounted(() => live.abort())
 const visible = computed(() => assets.value.filter(asset => !filter.value || asset.type === filter.value))
 const managed = computed(() => detail.value?.asset.source === 'HUB')
+const policy = computed(() => {
+  if (kind.value !== 'KNOWLEDGE') return null
+  try {
+    const value = JSON.parse(draft.value)
+    return value?.provider === 'LOCAL' && typeof value.policyRef === 'string' && Array.isArray(value.documents)
+      && value.documents.every(doc => doc && typeof doc === 'object' && (doc.tags == null || Array.isArray(doc.tags)))
+      ? value : null
+  } catch { return null }
+})
 // JSON 编辑器与树编辑器共用同一份草稿。手工输入尚未成形时暂时隐藏树。
 const intentTree = computed(() => {
   if (kind.value !== 'INTENT') return null
@@ -46,6 +56,12 @@ function blank() {
   draft.value = pretty(examples.GATEWAY); version.value = baseline.value = null
   preview.value = null; sample.value = '{}'; reason.value = ''; notice.value = error.value = ''
   action.value = 'PUBLISH'; percent.value = 100
+}
+function newPolicy() {
+  blank()
+  kind.value = 'KNOWLEDGE'
+  draft.value = pretty({ provider: 'LOCAL', requiredScopes: ['research'], policyRef: '', effectiveFrom: '',
+    documents: [{ source: '', title: '', text: '', tags: [] }] })
 }
 async function perform(task) {
   if (busy.value) return
@@ -98,7 +114,8 @@ onMounted(() => perform(refresh))
 </script>
 <template>
   <header class="page-head"><div><h1>配置运营</h1><p>保存配置草稿，预演已保存的版本，再按比例发布。</p></div>
-    <button class="primary" :disabled="busy" @click="blank">＋ 新建资产</button></header>
+    <div class="actions"><button :disabled="busy" @click="newPolicy">＋ 新建持仓制度</button>
+      <button class="primary" :disabled="busy" @click="blank">＋ 新建资产</button></div></header>
   <div class="split"><aside class="panel list-pane">
     <div class="section-head"><h2>配置资产</h2><button class="link" :disabled="busy" @click="perform(refresh)">刷新列表</button></div>
     <label>类型<select v-model="filter"><option value="">全部类型</option><option v-for="(label, type) in names" :key="type" :value="type">{{ label }}</option></select></label>
@@ -116,7 +133,11 @@ onMounted(() => perform(refresh))
       <div class="form-grid"><label>资产类型<select v-model="kind" :disabled="!!detail" @change="draft = pretty(examples[kind])">
         <option v-for="(label, type) in names" :key="type" :value="type">{{ label }}</option></select></label>
         <label>资产标识<input v-model.trim="key" :disabled="!!detail" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,95}" required></label></div>
-      <label>配置草稿 · JSON<textarea v-model="draft" class="code" rows="11" maxlength="56000" required spellcheck="false"></textarea></label>
+      <PolicyEditor v-if="policy" :policy="policy" @update="value => draft = pretty(value)" />
+      <details v-if="policy"><summary>配置草稿 · JSON</summary>
+        <textarea v-model="draft" aria-label="配置草稿" class="code" rows="11" maxlength="56000" required spellcheck="false"></textarea>
+      </details>
+      <label v-else>配置草稿 · JSON<textarea v-model="draft" class="code" rows="11" maxlength="56000" required spellcheck="false"></textarea></label>
       <details v-if="intentTree"><summary>按意图节点编辑</summary>
         <IntentNodes :nodes="intentTree.nodes" @update="nodes => draft = pretty({ ...intentTree, nodes })" /></details>
       <div><button class="primary">保存新版本</button></div>

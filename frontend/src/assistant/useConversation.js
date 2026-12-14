@@ -1,6 +1,6 @@
 import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import { api, request } from '../shared/http.js'
-import { followRun, threadStorageKey } from '../../../src/main/resources/static/studio/runStream.js'
+import { followRun, threadStorageKey } from './runStream.js'
 
 function turn(data) {
   return { ...data, answer: data.answer || '', cursor: '0', connection: '', step: '', logs: [],
@@ -68,6 +68,7 @@ export function useConversation(user) {
       } else if (name === 'retry') {
         row.step = '等待后台重试'
       } else if (name === 'widget') row.widget = value
+      else if (name === 'holding_research') row.investigation = value
       else if (name === 'intent') row.logs.push('识别意图 · ' + value.intent)
       else if (name === 'gateway_warning') row.logs.push('网关提示，请复核输入')
       else if (name === 'approval_requested') row.logs.push('已提交审批 · ' + value.approvalId)
@@ -125,7 +126,8 @@ export function useConversation(user) {
     const signal = selection.signal
     phase.value = 'submitting'
     error.value = ''
-    const { file, ...fields } = draft
+    const focused = turns.value.some(row => row.investigation)
+    const { file, ...fields } = focused ? { question: draft.question, agent: 'assistant' } : draft
     try {
       const signature = JSON.stringify([threadId.value, fields])
       if (pending?.signature !== signature || pending.file !== file) {
@@ -138,7 +140,7 @@ export function useConversation(user) {
       }
       const ticket = await api('/v2/runs', { method: 'POST', signal, json: {
         ...fields, threadId: threadId.value, runId: pending.id, documents: pending.documents,
-        controls: [{ id: 'exposure', kind: 'bar', label: '头寸占比', choices: [] }]
+        controls: focused ? [] : [{ id: 'exposure', kind: 'bar', label: '头寸占比', choices: [] }]
       } })
       if (signal.aborted) return
       pending = null

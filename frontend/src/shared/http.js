@@ -1,10 +1,18 @@
-// 与既有工作台共用同源、同标签页会话。退出或 401 后由根组件一起卸载业务页面。
+// 登录状态只保存在当前标签页。退出或 401 后由根组件一起卸载业务页面。
 const accessKey = 'ledgerlens.review.access'
 export const readToken = () => sessionStorage.getItem(accessKey)
 export const saveToken = token => sessionStorage.setItem(accessKey, token)
 export const clearToken = () => sessionStorage.removeItem(accessKey)
 
 const errors = {
+  REPORT_NOT_COMPARABLE: '需要待复核或已通过的完整报告，且包含总市值与集中度。请刷新报告。',
+  INCOMPATIBLE_BASELINE: '请选择更早、同组合、同币种且已通过的基准报告。',
+  UNKNOWN_INSTRUMENT: '在两期持仓中均未找到所选证券。',
+  POLICY_EDITION_CHANGED: '制度版本或访问范围已变化。请回到持仓复核，重新查证并发起新会话。历史依据仍按原版本保存。',
+  RESEARCH_CONTEXT_LOCKED: '本会话只使用指定两期报告的证据。如需切换材料，请新建会话。',
+  INVALID_POLICY_PERIOD: '请核对制度的生效与截止日期。',
+  DUPLICATE_POLICY_CLAUSE: '同一制度中的条款编号不能重复。',
+  POLICY_CLAUSE_TOO_LONG: '条款编号和标题各限 120 字，原文每条限 1800 字。',
   REPORT_NOT_IN_REVIEW: '这份报告已经处理，请刷新。',
   INDEPENDENT_REVIEWER_REQUIRED: '请由另一位复核员处理。',
   TENANT_QUEUE_FULL: '检查队列已满，请稍后重试。',

@@ -6,10 +6,10 @@ import NewReview from './NewReview.vue'
 import ReportDetail from './ReportDetail.vue'
 import ToolApproval from './ToolApproval.vue'
 import { statuses } from './portfolio.js'
-const props = defineProps({ user: { type: Object, required: true } })
+const props = defineProps({ user: { type: Object, required: true }, initialRun: String })
 const reviewer = props.user.scopes.includes('review')
 const canCreate = computed(() => ['ingest', 'research'].every(scope => props.user.scopes.includes(scope)))
-const inbox = ref(reviewer)
+const inbox = ref(reviewer && !props.initialRun)
 const creating = ref(false)
 const rows = ref([])
 const next = ref(null)
@@ -38,7 +38,7 @@ async function load(append = false, preferred = selected.value) {
   } catch (e) { if (!current.signal.aborted) error.value = e.message }
   finally { if (!current.signal.aborted) loading.value = false }
 }
-let justCreated = null
+let justCreated = props.initialRun || null
 watch(inbox, () => {
   rows.value = []
   next.value = null

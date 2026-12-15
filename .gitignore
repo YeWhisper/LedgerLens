@@ -1,4 +1,6 @@
 target/
+/ledgerlens-*.jar
+/logs/
 .idea/
 *.iml
 .env

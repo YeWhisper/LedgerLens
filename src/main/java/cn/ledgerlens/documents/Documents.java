@@ -9,7 +9,6 @@ import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.poi.hwpf.HWPFDocument;
 import org.apache.poi.hwpf.extractor.WordExtractor;
 import org.apache.poi.xwpf.usermodel.*;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -28,13 +27,13 @@ import java.util.*;
  */
 @Service
 public class Documents {
-    private final JdbcTemplate db;
+    private final DocumentMapper mapper;
     private final JsonCodec json;
     private final MediaReader media;
     private final DocumentArchive archive;
 
-    Documents(JdbcTemplate db, JsonCodec json, MediaReader media, DocumentArchive archive) {
-        this.db = db;
+    Documents(DocumentMapper mapper, JsonCodec json, MediaReader media, DocumentArchive archive) {
+        this.mapper = mapper;
         this.json = json;
         this.media = media;
         this.archive = archive;
@@ -81,10 +80,7 @@ public class Documents {
 
     private Receipt save(String tenant, String owner, Prepared file) {
         UUID id = UUID.randomUUID();
-        db.update("""
-                INSERT INTO gw_document(id,tenant,owner_id,label,mime,digest,chunks,metadata)
-                VALUES(?,?,?,?,?,?,?::jsonb,?::jsonb)
-                """, id, tenant, owner, file.name, file.mime, file.digest, json.write(file.parsed.chunks),
+        mapper.save(id, tenant, owner, file.name, file.mime, file.digest, json.write(file.parsed.chunks),
             json.write(file.parsed.metadata));
         archive.enqueue(id, file.raw());
         return new Receipt(id, file.name, file.parsed.chunks.size(), file.parsed.metadata);
@@ -170,8 +166,7 @@ public class Documents {
     }
 
     JsonNode read(String tenant, String user, UUID id) {
-        return db.query("SELECT chunks FROM gw_document WHERE id=? AND tenant=? AND owner_id=?",
-                (rs, n) -> json.read(rs.getString(1), JsonNode.class), id, tenant, user).stream().findFirst()
+        return mapper.chunks(id, tenant, user).map(body -> json.read(body, JsonNode.class))
             .orElseThrow(Problem::missing);
     }
 

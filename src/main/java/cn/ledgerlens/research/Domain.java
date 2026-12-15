@@ -41,7 +41,7 @@ public final class Domain {
     }
 
     /**
-     * 指明任务需要准备复核材料还是完成持仓检查。
+     * 指明任务需要准备复核材料REVIEW_PACKET还是完成持仓检查HOLDINGS_REVIEW。
      */
     public enum Workflow {REVIEW_PACKET, HOLDINGS_REVIEW}
 
@@ -92,6 +92,10 @@ public final class Domain {
 
     /**
      * 将问题绑定到一份估值快照或一次既有运行，并指明工作流。
+     * @param snapshotId 估值快照的主键
+     * @param previousRunId 既有运行的主键，用于从上次结果出发复核。
+     * @param question 问题内容，最多1500个字符。
+     * @param workflow 工作流，可选值有REVIEW_PACKET和HOLDINGS_REVIEW。
      */
     public record Question(UUID snapshotId, UUID previousRunId, @NotBlank @Size(max = 1500) String question,
                     Workflow workflow) {

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.documents.DocumentMapper">
+    <insert id="save">
+        INSERT INTO gw_document (id, tenant, owner_id, label, mime, digest, chunks, metadata)
+        VALUES (#{id}, #{tenant}, #{owner}, #{name}, #{mime}, #{digest}, #{chunks}::jsonb, #{metadata}::jsonb)
+    </insert>
+
+    <select id="chunks" resultType="java.lang.String">
+        SELECT chunks
+        FROM gw_document
+        WHERE id = #{id} AND tenant = #{tenant} AND owner_id = #{owner}
+    </select>
+</mapper>

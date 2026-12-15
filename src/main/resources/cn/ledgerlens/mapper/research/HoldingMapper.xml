@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.research.HoldingMapper">
+    <select id="baselines" resultType="cn.ledgerlens.research.HoldingChanges$Baseline">
+        SELECT id AS run_id, result->>'asOf' AS as_of, result->>'sourceRef' AS source_ref
+        FROM research_run
+        WHERE tenant = #{tenant} AND owner_id = #{owner} AND status = 'APPROVED'
+            AND result->>'portfolio' = #{portfolio} AND result->>'currency' = #{currency}
+            AND result->>'asOf' &lt; #{asOf} AND result->>'concentration' IS NOT NULL
+            AND result->>'overview' IS NOT NULL
+        ORDER BY result->>'asOf' DESC, created_at DESC, id DESC LIMIT 60
+    </select>
+
+    <select id="ownedReport" resultType="cn.ledgerlens.research.HoldingMapper$ReportRow">
+        SELECT status, result
+        FROM research_run
+        WHERE tenant = #{tenant} AND owner_id = #{owner} AND id = #{id}
+    </select>
+</mapper>

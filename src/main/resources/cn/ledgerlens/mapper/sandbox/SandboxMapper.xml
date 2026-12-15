@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.sandbox.SandboxMapper">
+    <select id="lockTenant" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM pg_advisory_xact_lock(hashtextextended(#{tenant}, 47))
+    </select>
+
+    <insert id="ensureSession">
+        INSERT INTO sandbox_session (thread_id, tenant)
+        VALUES (#{thread}, #{tenant})
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <update id="touch">
+        UPDATE sandbox_session
+        SET updated_at = now()
+        WHERE thread_id = #{thread}
+    </update>
+
+    <select id="sessionCount" resultType="int">
+        SELECT count(*)
+        FROM sandbox_session
+        WHERE tenant = #{tenant} AND updated_at > now()-INTERVAL '15 minutes'
+    </select>
+
+    <insert id="putFile">
+        INSERT INTO sandbox_file (thread_id, name, content)
+        VALUES (#{thread}, #{name}, #{content})
+        ON CONFLICT (thread_id, name)
+        DO UPDATE SET content = excluded.content
+    </insert>
+
+    <select id="files" resultType="cn.ledgerlens.sandbox.SandboxMapper$FileRow">
+        SELECT name, content
+        FROM sandbox_file
+        WHERE thread_id = #{thread}
+        ORDER BY name
+    </select>
+
+    <delete id="expire">
+        DELETE FROM sandbox_session
+        WHERE updated_at &lt; now()-INTERVAL '1 day'
+    </delete>
+</mapper>

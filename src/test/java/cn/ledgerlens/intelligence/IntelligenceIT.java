@@ -1,6 +1,9 @@
 package cn.ledgerlens.intelligence;
 
+import cn.ledgerlens.bootstrap.LedgerPersistence;
 import cn.ledgerlens.intelligence.approval.HITLStore;
+import cn.ledgerlens.intelligence.context.MemoryMapper;
+import cn.ledgerlens.state.AgentStateMapper;
 import cn.ledgerlens.intelligence.connector.EnterpriseTools;
 import cn.ledgerlens.intelligence.connector.TrustedConnections;
 import cn.ledgerlens.intelligence.context.KnowledgeSearch;
@@ -18,7 +21,7 @@ import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.jdbc.datasource.*;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -39,18 +42,19 @@ class IntelligenceIT {
     static final Caller ANALYST=new Caller("bank","analyst",Set.of("research"),"tests");
     static MemoryStore memory;static IntelligenceService service;
     static AssetRegistry registry;
-    @BeforeAll static void init(){
+    @BeforeAll static void init() throws Exception {
         String url=env("URL");
         var ds=new DriverManagerDataSource(url+(url.contains("?")?"&":"?")+"currentSchema="+SCHEMA,env("USER"),env("PASSWORD"));
         Flyway.configure().dataSource(ds).schemas(SCHEMA).load().migrate();
-        var db=new JdbcTemplate(ds);var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
+        var session=new SqlSessionTemplate(LedgerPersistence.ledgerSqlSessionFactory(ds));
+        var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
         var settings=new MockEnvironment();settings.setActiveProfiles("demo");
         var models=new IntelligenceModels(mock(Model.class),settings);
         var http=new TrustedConnections(settings);
-        memory=new MemoryStore(db,tx,models,http,settings,new StaticListableBeanFactory().getBeanProvider(StringRedisTemplate.class));
+        memory=new MemoryStore(session.getMapper(MemoryMapper.class),tx,models,http,settings,new StaticListableBeanFactory().getBeanProvider(StringRedisTemplate.class));
         registry=mock(AssetRegistry.class);
         service=new IntelligenceService(registry,memory,new SkillCatalog(registry,new KnowledgeSearch(http,mock(cn.ledgerlens.observability.BizLogger.class)),new EnterpriseTools(http),List.of(new EntitySummary()),mock(HITLStore.class)),models,
-                List.of(),new cn.ledgerlens.state.JdbcStateStoreFactory(db,Data.JSON),mock(cn.ledgerlens.observability.BizLogger.class));
+                List.of(),new cn.ledgerlens.state.JdbcStateStoreFactory(session.getMapper(AgentStateMapper.class),Data.JSON),mock(cn.ledgerlens.observability.BizLogger.class));
     }
     static String env(String name){return Objects.requireNonNull(System.getenv("IT_DB_"+name),"IT_DB_"+name);}
     @AfterAll static void cleanup() throws Exception{

@@ -2,7 +2,6 @@ package cn.ledgerlens.research;
 
 import cn.ledgerlens.shared.JsonCodec;
 import cn.ledgerlens.shared.Problem;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,11 +18,11 @@ import static cn.ledgerlens.research.Domain.Snapshot;
  */
 @Service
 public class PortfolioSnapshots {
-    private final JdbcTemplate db;
+    private final SnapshotMapper mapper;
     private final JsonCodec json;
 
-    PortfolioSnapshots(JdbcTemplate db, JsonCodec json) {
-        this.db = db;
+    PortfolioSnapshots(SnapshotMapper mapper, JsonCodec json) {
+        this.mapper = mapper;
         this.json = json;
     }
 
@@ -31,21 +30,16 @@ public class PortfolioSnapshots {
     public boolean importSnapshot(Actor actor, UUID id, Snapshot snapshot) {
         snapshot.validateBusinessRules();
         String body = json.write(snapshot);
-        int added = db.update("""
-            INSERT INTO snapshot(tenant,id,payload,imported_by) VALUES(?,?,?::jsonb,?)
-            ON CONFLICT (tenant,id) DO NOTHING
-            """, actor.tenant(), id, body, actor.subject());
+        int added = mapper.insertIfAbsent(actor.tenant(), id, body, actor.subject());
         if (added == 0 && !Boolean.TRUE.equals(
-            db.queryForObject("SELECT payload = ?::jsonb FROM snapshot WHERE tenant=? AND id=?", Boolean.class, body,
-                actor.tenant(), id))) {
+            mapper.matches(body, actor.tenant(), id))) {
             throw Problem.conflict("SNAPSHOT_IMMUTABLE");
         }
         return added == 1;
     }
 
     public Snapshot read(String tenant, UUID id) {
-        return db.query("SELECT payload FROM snapshot WHERE tenant=? AND id=?",
-                (rs, n) -> json.read(rs.getString(1), Snapshot.class), tenant, id).stream().findFirst()
-            .orElseThrow(Problem::missing);
+        String payload = mapper.payload(tenant, id).orElseThrow(Problem::missing);
+        return json.read(payload, Snapshot.class);
     }
 }

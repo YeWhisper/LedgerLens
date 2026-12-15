@@ -1,9 +1,11 @@
 <component name="ProjectRunConfigurationManager">
   <configuration default="false" name="LedgerLens 本地" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot">
+    <option name="ACTIVE_PROFILES" value="accounts,deepseek" />
     <module name="ledgerlens" />
     <option name="SPRING_BOOT_MAIN_CLASS" value="cn.ledgerlens.LedgerLens" />
-    <option name="ACTIVE_PROFILES" value="accounts,deepseek" />
-    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$" />
-    <method v="2"><option name="Make" enabled="true" /></method>
+    <option name="WORKING_DIRECTORY" value="file://$PROJECT_DIR$" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
   </configuration>
 </component>

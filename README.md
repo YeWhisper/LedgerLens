@@ -4,6 +4,8 @@
 
 研究员导入估值，系统按该组合的限额逐笔检查。另一位复核员打开报告，可以看到用的是哪天的估值、哪一条制度、哪几笔超限，然后决定通过或退回。以后再查这份报告，看到的是当时使用的快照和当时留下的意见。
 
+[源码目录速查](#在-idea-里找代码) · [持仓复核调用链](#跟着一次提交读代码) · [数据库表和查询示例](#postgresql-里的表怎么查)
+
 ## 例一：一份估值表，为什么查出两笔超限？
 
 假设今天要检查「稳健组合」。在「持仓复核 → 新建复核」里选 CNY，填写单一持仓限额 **30%**、估值来源「收盘估值表 A01」、制度条款「单一持仓集中度 §3.2」。点「填入示例」即可得到以下数据，也可以自己导入 UTF-8 CSV。
@@ -36,7 +38,7 @@ AAA 和 BBB 显示的权重相同，但 AAA 超了 4 分钱，BBB 刚好等于�
 
 进入「研究助手」，在同一会话先问 **“茅台的股票代码是什么？”**，再问 **“它的集中度规则是什么？”**。第一问走证券实体识别，示例词典把茅台映射为 600519。第二问沿用会话中的证券信息，查询配置的制度知识。使用仓库的教学知识时，可以在证据中找到 `DEMO-POLICY-1§2`。一份持仓究竟有没有超限，仍要在「持仓复核」中提交该组合的实际估值。[对话示例与制度出处](docs/意图记忆与技能示例.md)
 
-维护人员使用第三个页面「配置运营」管理意图、工具、知识和工作流。例如要调整助手识别某类问题的规则，可以先保存新版本、预览，再灰度发布或回滚。保存草稿与发布生效是两个操作。[运营操作示例](docs/配置运营示例.md)
+维护人员在「配置运营」中管理意图、工具、知识和工作流。例如要调整助手识别某类问题的规则，可以先保存新版本、预览，再灰度发布或回滚。保存草稿与发布生效是两个操作。[运营操作示例](docs/配置运营示例.md)
 
 这个例子解决的问题是：**助手在多轮对话里要理解指代、纠正错误，并让制度答案可追溯，而不是凭空回答。** 解法是用意图树把「实体识别」和「制度查询」拆成两条路由，用同一 threadId 的会话记忆补上「它 → 茅台」的指代，再经 `policy_search` 检索到 `DEMO-POLICY-1§2`。运营侧解决「规则怎么安全变更」：资产保存草稿与发布分离，支持版本、试跑、灰度和回滚。
 
@@ -46,7 +48,7 @@ AAA 和 BBB 显示的权重相同，但 AAA 超了 4 分钱，BBB 刚好等于�
 
 在 IDEA 选择 **LedgerLens 本地**，运行 Spring Boot。后端从 `application.yaml` 读取 PostgreSQL 的连接配置，`accounts` 配置在启动时执行 Flyway 迁移。数据库须可连接。使用命令行时将 Spring 活动配置设为 `accounts,deepseek`。
 
-打开 `http://127.0.0.1:8080/` 登录内置工作台。使用独立 [Vue 前端](frontend/README.md) 时打开 `http://127.0.0.1:5173/workbench/`。两个页面都向同一个后端提交用户名和密码。
+按 [Vue 前端说明](frontend/README.md) 在 `frontend` 目录启动 Vite，然后打开 [澄衡工作台](http://127.0.0.1:5173/workbench/) 登录。持仓复核、研究助手和配置运营都在这里。Spring Boot 在 `8080` 端口提供 API。
 
 | 账号 | 权限 |
 | --- | --- |
@@ -60,22 +62,53 @@ AAA 和 BBB 显示的权重相同，但 AAA 超了 4 分钱，BBB 刚好等于�
 
 ## 在 IDEA 里找代码
 
-打开 [cn.ledgerlens](src/main/java/cn/ledgerlens) 后，先选业务，再看子包。工作台作为一个 Spring Boot 应用部署。
+项目采用**按业务组织的模块化单体**。从 [LedgerLens.java](src/main/java/cn/ledgerlens/LedgerLens.java) 启动 Spring Boot 后端，提供业务接口并执行后台任务，页面由 Vue 3 渲染。IDEA 里看到的 `cn.ledgerlens` 是 Java 包名，对应磁盘上的 [src/main/java/cn/ledgerlens](src/main/java/cn/ledgerlens)。下面的 Java 目录都从这里算起。
 
-| 想看什么 | 从哪里开始 |
+第一次读可以先选一个问题。想看**一份报告怎么算出来**，从 `research/review` 进入。想看**聊天为什么能边生成边显示**，从 `gateway` 进入。想看**密码在哪里校验**，从 `security/login` 进入。
+
+### 后端业务目录
+
+| 目录 | 负责什么 | 建议先看 |
+| --- | --- | --- |
+| [security](src/main/java/cn/ledgerlens/security) | 识别当前用户和租户，校验会话归属与外部地址。`login/` 处理账号、密码和令牌签发，`http/` 验签、限制请求并记录失败。 | `WorkbenchAccounts`、`AccountLoginController`、`SecurityConfig` |
+| [research](src/main/java/cn/ledgerlens/research) | 定义持仓、快照和报告。`review/` 接收提交、查询报告和处理复核意见，`execution/` 负责排队、领取任务和执行检查。 | `ResearchController` → `WorkQueue` → `Worker` → `AgentEngine` |
+| [gateway](src/main/java/cn/ledgerlens/gateway) | 研究助手的 HTTP 入口。`execution/` 保存会话、执行任务并发布回复片段，`a2a/` 负责与其他智能体通信。 | `GatewayController` → `PlatformStore` → `PlatformWorker` |
+| [flow](src/main/java/cn/ledgerlens/flow) | 编排一次任务中的步骤、节点和待办，记录执行位置。`strategy/` 决定接下来运行哪些节点，`web/` 提供流程查询和控制接口。 | `FlowEngine`、`FlowStore` |
+| [intelligence](src/main/java/cn/ledgerlens/intelligence) | 组织一轮对话。`intent/` 识别意图，`context/` 查记忆和知识，`skill/` 绑定技能，`connector/` 对接企业接口和 MCP 工具，`approval/` 处理敏感工具的人工确认。 | `IntelligenceService.converse` |
+| [documents](src/main/java/cn/ledgerlens/documents) | 解析上传的参考材料、提取与问题有关的片段，按配置归档原件。 | `DocumentController`、`Documents` |
+| [sandbox](src/main/java/cn/ledgerlens/sandbox) | 按会话管理工作文件，在隔离环境执行允许的操作。 | `SandboxWorkspace` |
+| [ops](src/main/java/cn/ledgerlens/ops) | 运营人员维护模型、技能和流程。`asset/` 管理版本和发布，`preview/` 预演草稿，`policy/` 评估输入规则，`distribution/` 分发变更和同步技能。 | `OpsController`、`AssetService` |
+
+### 后端公共目录
+
+| 目录 | 什么时候看 |
 | --- | --- |
-| 谁提交了报告，谁能复核 | [research/review](src/main/java/cn/ledgerlens/research/review) 接收请求、读取报告和处理审批。[research/execution](src/main/java/cn/ledgerlens/research/execution) 领取任务并执行持仓检查。 |
-| 助手如何理解追问、选择工具 | [intelligence/intent](src/main/java/cn/ledgerlens/intelligence/intent) 识别意图，[context](src/main/java/cn/ledgerlens/intelligence/context) 提供记忆和知识依据，[skill](src/main/java/cn/ledgerlens/intelligence/skill) 注册工具。需要人工确认的调用进入 [approval](src/main/java/cn/ledgerlens/intelligence/approval)。 |
-| 消息如何排队、断线后如何续看 | [gateway/execution](src/main/java/cn/ledgerlens/gateway/execution) 保存任务和带游标的事件。其他智能体访问工作台时使用 [gateway/a2a](src/main/java/cn/ledgerlens/gateway/a2a)。 |
-| 多节点怎样执行，配置怎样上线 | [flow/strategy](src/main/java/cn/ledgerlens/flow/strategy) 决定下一批节点。[ops/asset](src/main/java/cn/ledgerlens/ops/asset) 管理配置版本，[ops/distribution](src/main/java/cn/ledgerlens/ops/distribution) 同步技能目录和缓存变更。 |
+| [bootstrap](src/main/java/cn/ledgerlens/bootstrap) | 看应用如何初始化模型、执行数据库迁移和检查表结构。 |
+| [runtime](src/main/java/cn/ledgerlens/runtime) | 看 `FinancialHarness` 如何组装 AgentScope 智能体、`DeepSeekModels` 如何创建模型、`ModelCallLimiter` 如何限制并发。 |
+| [state](src/main/java/cn/ledgerlens/state) | 看 AgentScope 如何通过 JDBC 保存、读取和更新运行状态。业务对话记忆另见 `intelligence/context`。 |
+| [observability](src/main/java/cn/ledgerlens/observability) | 排查一条请求经过了哪些步骤。`middleware/` 观察智能体生命周期，`logging/` 输出结构化日志。如果本地还有 `hook/`，该目录目前为空。 |
+| [shared](src/main/java/cn/ledgerlens/shared) | 找公共 JSON 编解码、输入隐私处理和统一业务异常。 |
+| [starter](src/main/java/cn/ledgerlens/starter) | 看其他 Spring Boot 项目引入组件时如何自动装配。当前应用从 `LedgerLens.java` 启动。 |
+
+### 配置、网页和测试目录
+
+| 目录 | 内容 |
+| --- | --- |
+| [src/main/resources](src/main/resources) | `application.yaml` 是基础配置，`application-accounts.yaml` 和 `application-demo.yml` 分别提供账号模式、演示模式的配置。 |
+| [db/migration](src/main/resources/db/migration) | Flyway 按版本执行的 SQL。查一个字段从哪里来，先在这里搜索表名，再看后续的 `ALTER TABLE`。 |
+| [intelligence](src/main/resources/intelligence) | 默认意图树、知识和技能配置。`review-guide/` 放复核技能说明。对应的 Java 执行逻辑在上面的同名业务包里。 |
+| [META-INF/spring](src/main/resources/META-INF/spring) · [sandbox](src/main/resources/sandbox) | 前者声明 Starter 自动配置入口，后者存放隔离环境执行的 Python 脚本。 |
+| [frontend/src](frontend/src) | 独立的 Vue 3 工作台。`main.js` 挂载应用，`App.vue` 管理导航，`session/` 处理登录，`shared/` 封装 HTTP，`review/`、`assistant/`、`operations/` 分别对应复核、助手和运营。 |
+| [src/test/java/cn/ledgerlens](src/test/java/cn/ledgerlens) | 同名子包验证对应业务。`architecture/` 检查模块依赖边界，`testing/` 提供公共测试工具。 |
+| [src/test/python](src/test/python) | 验证沙箱工作区脚本的行为。 |
 
 ## 跟着一次提交读代码
 
-项目是**按业务组织的模块化单体**。一个 Spring Boot 应用同时提供网页、HTTP 接口和后台 Worker。PostgreSQL 保存快照、任务、报告和审批事件。学习时先读下面这条路径，再按兴趣进入研究助手和工作流模块。
+以研究员提交持仓检查、复核员审批报告为例，可以沿着下面四步打断点。
 
 | 业务动作 | 代码里发生了什么 |
 | --- | --- |
-| 研究员点「提交检查」 | 页面先导入快照，再携带请求键提交复核任务。相同请求重试时，服务端返回原任务编号。[页面提交](src/main/resources/static/review/import.js) · [ResearchController](src/main/java/cn/ledgerlens/research/review/ResearchController.java) |
+| 研究员点「提交检查」 | 页面先导入快照，再携带请求键提交复核任务。相同请求重试时，服务端返回原任务编号。[页面提交](frontend/src/review/portfolio.js) · [ResearchController](src/main/java/cn/ledgerlens/research/review/ResearchController.java) |
 | 后台领取任务 | Worker 领取到期任务并提交领取事务，再调用智能体。多个实例可用 `SKIP LOCKED` 跳过其他实例已锁定的行。[Worker](src/main/java/cn/ledgerlens/research/execution/Worker.java) · [WorkQueue](src/main/java/cn/ledgerlens/research/execution/WorkQueue.java) |
 | 智能体检查持仓 | `AgentEngine` 向 AgentScope Java 2.0.5 的 `HarnessAgent` 注册本次快照的工具。工作台要求市值汇总和集中度结果齐全，才能生成待复核草稿。[投研入口](src/main/java/cn/ledgerlens/research/execution/AgentEngine.java) · [Harness 配置](src/main/java/cn/ledgerlens/runtime/FinancialHarness.java) |
 | 复核员打开报告 | 服务端按租户和访问权限读取持仓与事件。审批时校验复核人与提交人、草稿状态，并在同一事务里写入结论和意见。[报告详情](src/main/java/cn/ledgerlens/research/review/ReviewWorkspace.java) · [审批事务](src/main/java/cn/ledgerlens/research/review/RunStore.java) |
@@ -89,3 +122,97 @@ AAA 和 BBB 显示的权重相同，但 AAA 超了 4 分钱，BBB 刚好等于�
 - **频繁查看进度。** 读取投研时间线时，数据库在同一条查询中校验租户与报告归属，只返回事件列。页面反复读取进度时，可省去为鉴权而读取和反序列化整份报告的开销。[时间线查询](src/main/java/cn/ledgerlens/research/review/RunStore.java)
 
 `ledgerlens.model.calls.active` 和 `ledgerlens.model.calls.rejected` 分别记录在途模型调用数和累计拒绝数。默认并发值是配置起点。实例容量、端到端 P95/P99 延迟及故障恢复时间仍需在目标环境实测。[部署参数与指标](docs/部署与接口.md) · [跨服务与隔离执行](docs/跨服务与隔离执行.md)
+
+## PostgreSQL 里的表怎么查
+
+按 [V1 到 V13 的迁移脚本](src/main/resources/db/migration) 统计，项目共建了 **26 张业务表**。另外常见的 `flyway_schema_history` 由 Flyway 管理，用来记录哪些迁移已经执行。脚本版本号和表的数量没有一一对应关系。例如 V5 一次创建了 4 张表，V6 只给 `gw_run` 加了链路追踪字段。
+
+平时先看下面几个入口就够了。**查登录看 `workbench_account`，查报告看 `research_run`，查聊天看 `gw_run`。** 其他表把原始输入、执行过程和最终结果分开保存。一份报告从提交到审批会留下多条时间线记录，一次提问也可以产生很多条回复片段。
+
+### 例子一 · 研究员登录后连续问了两个问题
+
+1. **登录。** 在账号模式下，`analyst` 向 `POST /v1/session/login` 提交账号密码。[WorkbenchAccounts](src/main/java/cn/ledgerlens/security/login/WorkbenchAccounts.java) 从 `workbench_account` 读取账号，用 BCrypt 比对密码。验证通过后，[AccountLoginController](src/main/java/cn/ledgerlens/security/login/AccountLoginController.java) 签发有效期一小时的 JWT。表里的 `password_hash` 不能当登录密码使用。
+2. **第一次提问。** 新建会话，输入“单一持仓集中度怎么算？”。页面请求 `POST /v2/runs`。[PlatformStore](src/main/java/cn/ledgerlens/gateway/execution/PlatformStore.java) 创建一条 `gw_thread`，再创建一条归属于它的 `gw_run`。页面拿到 `threadId` 和 `runId` 就可以订阅进度。
+3. **边生成边读。** [PlatformWorker](src/main/java/cn/ledgerlens/gateway/execution/PlatformWorker.java) 领取任务，通过 `FlowEngine` 调用 [IntelligenceService](src/main/java/cn/ledgerlens/intelligence/IntelligenceService.java)。模型发出的正文片段和工具进度写入 `gw_event`。页面通过 `GET /v2/runs/{runId}/events` 接收 SSE，断线后用最后收到的 `seq` 作为 `Last-Event-ID` 续读。[前端接收代码](frontend/src/assistant/runStream.js)
+4. **继续追问。** 再问“刚好等于上限怎么算？”，沿用同一个 `threadId`，生成新的 `runId`。现在是 **1 条会话、2 条任务、多条事件**。打开历史时，页面直接读 `gw_run.result` 里的最终答案。排查中途输出时才需要按顺序看 `gw_event`。
+
+| 表名 | 一条记录表示什么 |
+| --- | --- |
+| `workbench_account` | 一个本地账号的用户名、租户、角色、密码摘要、启用状态、连续失败次数和锁定时间。 |
+| `gw_thread` | 一段会话，包含标题和归属人。 |
+| `gw_run` | 一次提问，保存请求内容、执行计划、排队和重试状态、最终回答。通过 `thread_id` 找到会话。 |
+| `gw_event` | 一条页面可接收的事件。按 `run_id` 筛选，按 `seq` 排序。收尾时还会发送完整答案，直接拼接全部正文事件会重复。 |
+| `gw_document` | 一份上传材料的文件名、类型、摘要、解析后的片段和元数据。 |
+| `document_archive` | 开启归档后，一份原件的上传进度。成功写入对象存储后清空暂存的文件字节。 |
+| `hitl_request` | 一次敏感工具调用的审批申请，包含参数、审批人、决定、过期时间和执行回执。 |
+
+### 例子二 · 为什么 AAA 超限的报告被退回了
+
+先在 `research_run` 找报告，再按 `tenant + snapshot_id` 找到当时的估值快照，最后用报告的 `id` 查 `run_event.run_id`。这样既能核对当时的持仓金额，也能知道谁在什么时候退回、写了什么意见。
+
+| 表名 | 用途 |
+| --- | --- |
+| `snapshot` | 保存一次导入的持仓数据、导入人和时间。复核旧报告时仍能找到原始输入。 |
+| `research_run` | 一次持仓检查及其报告。保存快照编号、请求键、状态、执行结果，`parent_id` 可关联上一份报告。 |
+| `run_event` | 报告时间线，记录发生的动作、操作人、说明和时间。报告审批查这里，敏感工具审批查 `hitl_request`。 |
+
+### 其余 16 张表在什么情况下用
+
+| 场景 | 表名 | 用途 |
+| --- | --- | --- |
+| 流程执行 | `flow_instance` | 一次流程的计划、运行状态、执行租约和结果。主流程的 `id` 对应 `gw_run.id`。 |
+| 流程执行 | `flow_step` | 一个步骤的顺序与状态。 |
+| 流程执行 | `flow_checkpoint` | 步骤内某个节点的执行次数、状态和输出，恢复时据此识别已完成的节点。 |
+| 流程执行 | `flow_event` | 节点和流程的状态变化。排查卡在哪一步时看这里。 |
+| 流程执行 | `flow_todo` | 智能体拆出的待办事项、顺序与完成情况。 |
+| 流程执行 | `gw_mount` | 将子流程的 `child_id` 关联回上层网关任务的 `run_id`。 |
+| 对话记忆 | `intel_turn` | 一个智能体节点的一轮问答和依据。同一次网关任务可以调用多个节点。 |
+| 对话记忆 | `intel_memory` | 从历史对话中提取、可供后续检索的事实和重要程度。 |
+| 对话记忆 | `intel_summary` | 某段会话的摘要，供后续追问使用。 |
+| 对话记忆 | `intel_profile` | 按用户保存的偏好等信息，可跨会话使用。 |
+| 运行状态 | `agent_state` | AgentScope 在某个运行会话下保存的状态和版本号。查用户看到的聊天记录应读 `gw_run`。 |
+| 配置运营 | `ops_asset` | 一项配置当前的稳定版本、候选版本和灰度比例。 |
+| 配置运营 | `ops_version` | 某个版本的完整配置内容及作者。 |
+| 配置运营 | `ops_release` | 谁在何时发布、调整灰度或回滚，以及操作原因。 |
+| 沙箱工作区 | `sandbox_session` | 某段会话对应的工作区、所属租户和更新时间。 |
+| 沙箱工作区 | `sandbox_file` | 工作区内一个文件的名称和内容。 |
+
+### 在 PostgreSQL 里对照查看
+
+下面是只读查询。先确认数据库和 Schema，再看账号、最近的助手任务和各类事件数量。示例使用本地账号 `analyst`，省略了密码摘要、问题原文和回答正文。
+
+```sql
+-- 表没找到时，先核对当前连接是否和后端指向同一个库。
+SELECT current_database() AS database_name, current_schema() AS schema_name,
+       to_regclass('public.workbench_account') AS account_table;
+
+SELECT username, tenant_id, role_name, enabled, failures, locked_until
+FROM public.workbench_account
+WHERE username = 'analyst';
+
+-- 同一 thread_id 下有几条记录，就代表这个会话提交过几次任务。
+SELECT r.thread_id, r.id AS run_id, r.state, r.attempt, r.created_at
+FROM public.gw_run r
+JOIN public.workbench_account a ON a.tenant_id = r.tenant AND a.username = r.owner_id
+WHERE a.username = 'analyst'
+ORDER BY r.created_at DESC
+LIMIT 10;
+
+-- 看最近一次任务有没有产生正文、调用工具、结束或报错。
+WITH latest AS (
+    SELECT r.id
+    FROM public.gw_run r
+    JOIN public.workbench_account a ON a.tenant_id = r.tenant AND a.username = r.owner_id
+    WHERE a.username = 'analyst'
+    ORDER BY r.created_at DESC
+    LIMIT 1
+)
+SELECT e.event ->> 'type' AS event_type, count(*) AS event_count,
+       min(e.seq) AS first_seq, max(e.seq) AS last_seq
+FROM public.gw_event e
+JOIN latest ON latest.id = e.run_id
+GROUP BY e.event ->> 'type'
+ORDER BY min(e.seq);
+```
+
+如果 `account_table` 返回 `NULL`，先核对后端连接的数据库和 Schema，再检查 [V13 账号迁移](src/main/resources/db/migration/V13__workbench_account.sql) 是否已执行。账号存在但还没提过问题时，后两条查询返回空结果是正常的。

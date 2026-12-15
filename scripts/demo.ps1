@@ -89,8 +89,11 @@ try {
         & "$PSScriptRoot/workflows.ps1" -BaseUrl $base -OperatorToken (Demo-Token operator ops) -ResearchToken (Demo-Token analyst research) -Execute
     }
     if($Interactive){
-        Write-Host "研究工作台 $base/studio/index.html"
-        Write-Host "运营控制台 $base/console/index.html"
+        Write-Host "请在另一个 PowerShell 窗口进入 frontend 目录，设置本次演示的后端地址并启动 Vite"
+        Write-Host "`$env:LEDGER_BACKEND_ORIGIN='$base'"
+        Write-Host "npm run dev"
+        Write-Host "研究助手 http://127.0.0.1:5173/workbench/#assistant"
+        Write-Host "配置运营 http://127.0.0.1:5173/workbench/#operations"
         Write-Host "本次本机演示的临时访问令牌（15 分钟有效）"
         $learningScopes=if($env:LEDGER_SANDBOX_RUNTIME -in @('docker','podman')){'ops research sandbox'}else{'ops research'}
         Write-Host (Demo-Token learner $learningScopes)

@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.intelligence.approval.ApprovalMapper">
+    <select id="lockFlow" resultType="java.lang.String" useCache="false">
+        SELECT f.status
+        FROM flow_instance f
+        JOIN gw_run g ON g.id = f.id
+        WHERE f.id = #{run} AND f.tenant = #{tenant} AND f.owner_id = #{subject} AND g.thread_id = #{thread}
+            AND g.resume_epoch = #{epoch} AND g.attempt = #{attempt} AND g.state = 'RUNNING'
+            AND g.lease_until > now() AND f.lease_until > now()
+        FOR UPDATE OF f
+    </select>
+
+    <insert id="request">
+        INSERT INTO hitl_request (id, run_id, tenant, subject, thread_id, tool_name, args_hash, arguments)
+        VALUES (#{id}, #{run}, #{tenant}, #{subject}, #{thread}, #{tool}, #{hash}, #{arguments}::jsonb)
+        ON CONFLICT (run_id, tool_name, args_hash) DO NOTHING
+    </insert>
+
+    <select id="lockRequest" resultType="cn.ledgerlens.intelligence.approval.ApprovalMapper$GateRow" useCache="false">
+        SELECT id, status, receipt
+        FROM hitl_request
+        WHERE run_id = #{run} AND tenant = #{tenant} AND subject = #{subject} AND tool_name = #{tool}
+            AND args_hash = #{hash}
+        FOR UPDATE
+    </select>
+
+    <update id="beginExecution">
+        UPDATE hitl_request
+        SET status = 'EXECUTING'
+        WHERE id = #{id} AND status = 'APPROVED' AND expires_at > now()
+    </update>
+
+    <update id="expireApproved">
+        UPDATE hitl_request
+        SET status = 'EXPIRED'
+        WHERE id = #{id} AND status = 'APPROVED'
+    </update>
+
+    <update id="saveReceipt">
+        UPDATE hitl_request
+        SET status = 'CONSUMED', receipt = #{receipt}::jsonb
+        WHERE id = #{id} AND status = 'EXECUTING'
+    </update>
+
+    <select id="pending" resultType="cn.ledgerlens.intelligence.approval.ApprovalMapper$PendingRow">
+        SELECT id, run_id, tool_name AS tool, arguments, expires_at
+        FROM hitl_request
+        WHERE tenant = #{tenant} AND run_id = #{run} AND (#{reviewer} OR subject = #{subject})
+            AND status = 'PENDING' AND expires_at > now()
+        ORDER BY created_at
+    </select>
+
+    <update id="decide">
+        UPDATE hitl_request
+        SET status = #{status}, reason = #{reason}, decided_by = #{reviewer}, decided_at = now()
+        WHERE id = #{id} AND status = 'PENDING' AND expires_at > now()
+    </update>
+
+    <select id="expired" resultType="cn.ledgerlens.intelligence.approval.HITLStore$Expiry">
+        SELECT run_id AS run, tenant, id
+        FROM hitl_request
+        WHERE status = 'PENDING' AND expires_at &lt;= now()
+        ORDER BY expires_at LIMIT 32
+    </select>
+
+    <update id="expirePending">
+        UPDATE hitl_request
+        SET status = 'EXPIRED'
+        WHERE id = #{id} AND status = 'PENDING' AND expires_at &lt;= now()
+    </update>
+
+    <select id="lockOwner" resultType="java.lang.String" useCache="false">
+        SELECT f.owner_id
+        FROM flow_instance f
+        JOIN hitl_request h ON h.run_id = f.id
+        WHERE f.id = #{run} AND f.tenant = #{tenant} AND h.id = #{id}
+        FOR UPDATE OF f
+    </select>
+
+    <select id="lockRun" resultType="java.util.UUID" useCache="false">
+        SELECT id
+        FROM gw_run
+        WHERE id = #{run}
+        FOR UPDATE
+    </select>
+
+    <insert id="appendEvent">
+        INSERT INTO gw_event (run_id, event)
+        VALUES (#{run}, #{event}::jsonb)
+    </insert>
+</mapper>

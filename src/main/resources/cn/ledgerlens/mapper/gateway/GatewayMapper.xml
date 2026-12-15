@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.gateway.execution.GatewayMapper">
+    <select id="latestEvidence" resultType="java.lang.String">
+        SELECT investigation
+        FROM gw_run
+        WHERE thread_id = #{thread} AND tenant = #{tenant} AND owner_id = #{owner}
+        ORDER BY created_at DESC LIMIT 1
+    </select>
+
+    <select id="lockTenant" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM pg_advisory_xact_lock(hashtextextended(#{tenant}, 31))
+    </select>
+
+    <insert id="ensureThread">
+        INSERT INTO gw_thread (id, tenant, owner_id, title)
+        VALUES (#{id}, #{tenant}, #{owner}, #{title})
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <insert id="enqueue">
+        INSERT INTO gw_run (id, thread_id, tenant, owner_id, fingerprint, payload, scopes, plan, mounted_plan,
+            state, parent_trace_id, parent_span_id, parent_sampled, investigation)
+        VALUES (#{task.id}, #{task.thread}, #{task.tenant}, #{task.owner}, #{task.fingerprint},
+            #{task.payload}::jsonb, #{task.scopes}::jsonb, #{task.plan}::jsonb, #{task.mountedPlan}::jsonb,
+            'QUEUED', #{task.traceId}, #{task.spanId}, #{task.sampled}, #{task.investigation}::jsonb)
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <insert id="linkChild">
+        INSERT INTO gw_mount (child_id, run_id)
+        VALUES (#{child}, #{run})
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <select id="state" resultType="cn.ledgerlens.gateway.execution.GatewayMapper$RunState">
+        SELECT thread_id AS thread, state, result
+        FROM gw_run
+        WHERE id = #{id} AND tenant = #{tenant} AND owner_id = #{owner}
+          AND (investigation IS NULL OR #{scopes}::jsonb @> (
+              (investigation #> '{previous,requiredScopes}') || (investigation #> '{current,requiredScopes}')
+          ))
+    </select>
+
+    <select id="history" resultType="java.util.LinkedHashMap">
+        SELECT id AS "runId", payload->>'question' AS question, result AS answer, state,
+            created_at AS "createdAt",
+            investigation::text AS investigation
+        FROM gw_run
+        WHERE thread_id = #{thread} AND tenant = #{tenant} AND owner_id = #{owner}
+        ORDER BY created_at DESC LIMIT 100
+    </select>
+
+    <select id="recentResearch" resultType="java.util.LinkedHashMap">
+        SELECT left(payload->>'question', 640) AS question, left(result, 1000) AS answer
+        FROM gw_run
+        WHERE thread_id = #{thread} AND tenant = #{tenant} AND owner_id = #{owner} AND state = 'DONE'
+            AND investigation IS NOT NULL
+        ORDER BY created_at DESC LIMIT 6
+    </select>
+
+    <select id="threads" resultType="java.util.LinkedHashMap">
+        SELECT id, title, created_at
+        FROM gw_thread
+        WHERE tenant = #{tenant} AND owner_id = #{owner}
+        ORDER BY created_at DESC LIMIT 100
+    </select>
+
+    <select id="lockNext" resultType="cn.ledgerlens.gateway.execution.GatewayRun" useCache="false">
+        SELECT id, thread_id, tenant, owner_id, scopes, payload, plan, mounted_plan, attempt, resume_epoch,
+            investigation, parent_trace_id, parent_span_id, parent_sampled
+        FROM gw_run
+        WHERE (state = 'QUEUED' AND available_at &lt;= now())
+           OR (state = 'RUNNING' AND lease_until &lt;= now())
+        ORDER BY available_at, created_at LIMIT 1
+        FOR UPDATE SKIP LOCKED
+    </select>
+
+    <update id="startAttempt">
+        UPDATE gw_run
+        SET state = 'RUNNING', attempt = #{attempt}, lease_until = now() + INTERVAL '90 seconds'
+        WHERE id = #{id}
+    </update>
+
+    <update id="renew">
+        UPDATE gw_run
+        SET lease_until = now() + INTERVAL '90 seconds'
+        WHERE id = #{id} AND state = 'RUNNING' AND attempt = #{attempt} AND resume_epoch = #{epoch}
+            AND lease_until > now()
+    </update>
+
+    <select id="ready" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM flow_instance WHERE id = #{id} AND status = 'READY')
+    </select>
+
+    <update id="requeue">
+        UPDATE gw_run
+        SET state = 'QUEUED', attempt = 0, available_at = now(), lease_until = NULL
+        WHERE id = #{id}
+    </update>
+
+    <update id="finish">
+        UPDATE gw_run
+        SET state = #{state}, result = #{result}, lease_until = NULL
+        WHERE id = #{id}
+    </update>
+
+    <update id="retry">
+        UPDATE gw_run
+        SET state = 'QUEUED', lease_until = NULL, available_at = now() + INTERVAL '3 seconds'
+        WHERE id = #{id}
+    </update>
+
+    <update id="fail">
+        UPDATE gw_run
+        SET state = 'FAILED', lease_until = NULL
+        WHERE id = #{id}
+    </update>
+
+    <select id="lockLease" resultType="java.util.UUID" useCache="false">
+        SELECT id
+        FROM gw_run
+        WHERE id = #{id} AND attempt = #{attempt} AND resume_epoch = #{epoch} AND state = 'RUNNING'
+            AND lease_until > now()
+        FOR UPDATE
+    </select>
+
+    <select id="parentRuns" resultType="java.util.UUID">
+        SELECT run_id
+        FROM gw_mount
+        WHERE child_id = #{child}
+    </select>
+
+    <select id="lockState" resultType="java.lang.String" useCache="false">
+        SELECT state
+        FROM gw_run
+        WHERE id = #{id} AND tenant = #{tenant} AND owner_id = #{owner}
+        FOR UPDATE
+    </select>
+
+    <update id="pause">
+        UPDATE gw_run
+        SET state = 'PAUSED', lease_until = NULL
+        WHERE id = #{id} AND state = 'RUNNING'
+    </update>
+
+    <update id="resume">
+        UPDATE gw_run
+        SET state = 'QUEUED', attempt = 0, available_at = now(), resume_epoch = resume_epoch + 1
+        WHERE id = #{id} AND state = 'PAUSED'
+    </update>
+
+    <insert id="appendEvent">
+        INSERT INTO gw_event (run_id, event)
+        VALUES (#{id}, #{event}::jsonb)
+    </insert>
+
+    <select id="frames" resultType="cn.ledgerlens.gateway.execution.GatewayMapper$FrameRow">
+        SELECT seq AS id, event
+        FROM gw_event
+        WHERE run_id = #{id} AND seq > #{after}
+        ORDER BY seq LIMIT 96
+    </select>
+</mapper>

@@ -8,8 +8,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.*;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -27,19 +25,15 @@ import static org.springframework.http.HttpStatus.NOT_FOUND;
  */
 @Service
 public class AssetService {
-    private static final RowMapper<Asset> ROW =
-        (rs, n) -> new Asset(rs.getString("kind"), rs.getString("name"), rs.getString("source"), rs.getLong("revision"),
-            rs.getInt("latest"), (Integer) rs.getObject("stable"), (Integer) rs.getObject("candidate"),
-            rs.getInt("rollout"));
-    private final JdbcTemplate db;
+    private final AssetMapper mapper;
     private final AssetRegistry registry;
     private final ApplicationEventPublisher events;
     private final ObjectMapper json;
     private final Map<String, AssetProbe> probes;
 
-    AssetService(JdbcTemplate db, AssetRegistry registry, ApplicationEventPublisher events, ObjectMapper json,
+    AssetService(AssetMapper mapper, AssetRegistry registry, ApplicationEventPublisher events, ObjectMapper json,
         List<AssetProbe> probes) {
-        this.db = db;
+        this.mapper = mapper;
         this.registry = registry;
         this.events = events;
         this.json = json;
@@ -60,34 +54,26 @@ public class AssetService {
     }
 
     public List<Asset> list(String tenant) {
-        return db.query("SELECT * FROM ops_asset WHERE tenant=? ORDER BY kind,name", ROW, tenant);
+        return mapper.assets(tenant);
     }
 
     public Asset header(String tenant, String type, String key, boolean lock) {
         AssetRules.identity(type, key);
-        return db.query("SELECT * FROM ops_asset WHERE tenant=? AND kind=? AND name=?" + (lock ? " FOR UPDATE" : ""),
-                ROW, tenant, type, key).stream().findFirst()
+        return mapper.findAsset(tenant, type, key, lock)
             .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "ASSET_NOT_FOUND"));
     }
 
     public List<Version> versions(String tenant, String type, String key) {
-        return db.query(
-            "SELECT version,body,author,created FROM ops_version WHERE tenant=? AND kind=? AND name=? ORDER BY version DESC LIMIT 100",
-            (rs, n) -> new Version(rs.getInt(1), registry.parse(rs.getString(2)), rs.getString(3),
-                rs.getTimestamp(4).toInstant()), tenant, type, key);
+        return mapper.versions(tenant, type, key).stream()
+            .map(row -> new Version(row.version(), registry.parse(row.body()), row.author(), row.created())).toList();
     }
 
     public List<Release> history(String t, String k, String n) {
-        return db.query(
-            "SELECT * FROM ops_release WHERE tenant=? AND kind=? AND name=? ORDER BY revision DESC LIMIT 100",
-            (rs, i) -> new Release(rs.getLong("revision"), rs.getString("action"), (Integer) rs.getObject("version"),
-                rs.getInt("percent"), rs.getString("actor"), rs.getString("reason"),
-                rs.getTimestamp("created").toInstant()), t, k, n);
+        return mapper.releases(t, k, n);
     }
 
     private JsonNode version(String t, String k, String n, int v) {
-        return db.query("SELECT body FROM ops_version WHERE tenant=? AND kind=? AND name=? AND version=?",
-                (rs, i) -> registry.parse(rs.getString(1)), t, k, n, v).stream().findFirst()
+        return mapper.version(t, k, n, v).map(registry::parse)
             .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "VERSION_NOT_FOUND"));
     }
 
@@ -98,18 +84,15 @@ public class AssetService {
 
     private Asset write(String tenant, String type, String key, String source, String actor, Save cmd) {
         AssetRules.validate(type, key, cmd.body());
-        db.update("INSERT INTO ops_asset(tenant,kind,name,source) VALUES (?,?,?,?) ON CONFLICT DO NOTHING", tenant,
-            type, key, source);
+        mapper.ensureAsset(tenant, type, key, source);
         Asset row = header(tenant, type, key, true);
         if (!row.source().equals(source)) {
             throw new ResponseStatusException(CONFLICT, "ASSET_MANAGED_BY_" + row.source());
         }
         checkRevision(row, cmd.expectedRevision());
         int v = row.latest() + 1;
-        db.update("INSERT INTO ops_version(tenant,kind,name,version,body,author) VALUES (?,?,?,?,?::jsonb,?)", tenant,
-            type, key, v, cmd.body().toString(), actor);
-        db.update("UPDATE ops_asset SET latest=?,revision=revision+1 WHERE tenant=? AND kind=? AND name=?", v, tenant,
-            type, key);
+        mapper.saveVersion(tenant, type, key, v, cmd.body().toString(), actor);
+        mapper.advanceRevision(v, tenant, type, key);
         return header(tenant, type, key, false);
     }
 
@@ -139,9 +122,7 @@ public class AssetService {
             AssetRules.require(v != null, "RELEASE_VERSION");
             version(t, k, n, v);
             if (action.equals("ROLLBACK")) {
-                boolean prior = Boolean.TRUE.equals(db.queryForObject("""
-                    SELECT EXISTS(SELECT 1 FROM ops_release WHERE tenant=? AND kind=? AND name=? AND version=? AND percent=100)
-                    """, Boolean.class, t, k, n, v));
+                boolean prior = mapper.fullyReleased(t, k, n, v);
                 if (!prior) {
                     throw new ResponseStatusException(CONFLICT, "VERSION_NEVER_FULLY_RELEASED");
                 }
@@ -158,12 +139,8 @@ public class AssetService {
                 pct = requested;
             }
         }
-        db.update(
-            "UPDATE ops_asset SET stable=?,candidate=?,rollout=?,revision=revision+1 WHERE tenant=? AND kind=? AND name=?",
-            stable, candidate, pct, t, k, n);
-        db.update(
-            "INSERT INTO ops_release(tenant,kind,name,revision,action,version,percent,actor,reason) VALUES (?,?,?,?,?,?,?,?,?)",
-            t, k, n, row.revision() + 1, action, v, requested, actor, cmd.reason());
+        mapper.publish(stable, candidate, pct, t, k, n);
+        mapper.recordRelease(t, k, n, row.revision() + 1, action, v, requested, actor, cmd.reason());
         // 提交后再发送失效通知，避免订阅者在事务提交前重读旧版本。
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
@@ -176,13 +153,7 @@ public class AssetService {
 
     public Map<String, JsonNode> stableSkills(String tenant) {
         Map<String, JsonNode> result = new TreeMap<>();
-        db.query("""
-            SELECT a.name,v.body FROM ops_asset a JOIN ops_version v
-            ON (v.tenant,v.kind,v.name,v.version)=(a.tenant,a.kind,a.name,a.stable)
-            WHERE a.tenant=? AND a.kind='SKILL' ORDER BY a.name
-            """, rs -> {
-            result.put(rs.getString(1), registry.parse(rs.getString(2)));
-        }, tenant);
+        mapper.stableSkills(tenant).forEach(row -> result.put(row.name(), registry.parse(row.body())));
         return result;
     }
 
@@ -206,14 +177,12 @@ public class AssetService {
     @Transactional(rollbackFor = Exception.class)
     public void applyHub(String tenant, Map<String, JsonNode> manifest) {
         AssetRules.require(manifest.size() <= 256, "HUB_SIZE");
-        db.query("SELECT pg_advisory_xact_lock(hashtextextended(?,71))", rs -> {
-        }, tenant);
+        mapper.lockHub(tenant);
         for (var entry : manifest.entrySet()) {
             String key = entry.getKey();
             var body = entry.getValue();
             var current =
-                db.query("SELECT * FROM ops_asset WHERE tenant=? AND kind='SKILL' AND name=? FOR UPDATE", ROW, tenant,
-                    key).stream().findFirst();
+                mapper.findAsset(tenant, "SKILL", key, true);
             if (current.isPresent() && !current.get().source().equals("HUB")) {
                 throw new ResponseStatusException(CONFLICT, "HUB_NAME_COLLISION");
             }

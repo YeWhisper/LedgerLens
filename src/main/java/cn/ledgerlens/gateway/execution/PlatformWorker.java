@@ -147,7 +147,7 @@ class PlatformWorker {
 
     private Reply invoke(PlatformStore.Job job, Plan plan, Call call, String excerpts, boolean root) {
         var extra = new ArrayList<AgentTool>();
-        if (sandbox.enabled() && job.who().scopes().contains("sandbox")) {
+        if (job.investigation() == null && sandbox.enabled() && job.who().scopes().contains("sandbox")) {
             var tools = new Toolkit();
             tools.registerTool(sandbox.new Bound(job.who(), job.thread()));
             extra.add(tools.getTool("sandbox_limits"));
@@ -194,7 +194,9 @@ class PlatformWorker {
             out = intelligence.converse(caller, job.thread(), turn, call.node().agent(), question,
                 job.input().intentOverride(), extra, stream::signal, todo ? flow.todoTools(call) : null,
                 todo ? flow.todoMiddleware(call) : null,
-                new IntelligenceService.Attempt(job.id(), job.resumeEpoch(), job.attempt()));
+                new IntelligenceService.Attempt(job.id(), job.resumeEpoch(), job.attempt()),
+                job.investigation() == null ? null
+                    : new IntelligenceService.ResearchContext(job.investigation(), store.recentResearch(job)));
         } finally {
             stream.closeText();
         }

@@ -15,7 +15,6 @@ import java.util.regex.Pattern;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.env.Environment;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -33,16 +32,16 @@ public class MemoryStore {
     private static final com.knuddels.jtokkit.api.Encoding TOKENS =
         com.knuddels.jtokkit.Encodings.newLazyEncodingRegistry()
             .getEncoding(com.knuddels.jtokkit.api.EncodingType.CL100K_BASE);
-    private final JdbcTemplate db;
+    private final MemoryMapper mapper;
     private final TransactionTemplate tx;
     private final IntelligenceModels models;
     private final TrustedConnections http;
     private final Environment env;
     private final ObjectProvider<StringRedisTemplate> redis;
 
-    public MemoryStore(JdbcTemplate db, TransactionTemplate tx, IntelligenceModels models, TrustedConnections http,
+    public MemoryStore(MemoryMapper mapper, TransactionTemplate tx, IntelligenceModels models, TrustedConnections http,
         Environment env, ObjectProvider<StringRedisTemplate> redis) {
-        this.db = db;
+        this.mapper = mapper;
         this.tx = tx;
         this.models = models;
         this.http = http;
@@ -60,41 +59,34 @@ public class MemoryStore {
     }
 
     public Result existing(Caller c, UUID id, String hash) {
-        var rows = db.query("SELECT request_hash,result FROM intel_turn WHERE tenant=? AND subject=? AND turn_id=?",
-            (rs, n) -> {
-                if (!hash.equals(rs.getString(1))) {
-                    throw Data.bad("TURN_ID_CONFLICT");
-                }
-                return Data.JSON.convertValue(Data.parse(rs.getString(2)), Result.class);
-            }, c.tenant(), c.user(), id);
-        return rows.isEmpty() ? null : rows.get(0);
+        var saved = mapper.existing(c.tenant(), c.user(), id);
+        if (saved == null) {
+            return null;
+        }
+        if (!hash.equals(saved.hash())) {
+            throw Data.bad("TURN_ID_CONFLICT");
+        }
+        return Data.JSON.convertValue(Data.parse(saved.result()), Result.class);
     }
 
     public Result save(Caller c, UUID session, UUID id, String agent, String hash, String q, Attempt attempt, Result result) {
         return tx.execute(status -> {
             if (attempt != null) {
                 // 在保存对话的同一事务内核对租约，避免暂停前发出的模型回复覆盖恢复后的会话。
-                var owned = db.queryForList("""
-                    SELECT id FROM gw_run WHERE id=? AND tenant=? AND owner_id=? AND resume_epoch=?
-                    AND attempt=? AND state='RUNNING' AND lease_until>now() FOR UPDATE
-                    """, UUID.class, attempt.run(), c.tenant(), c.user(), attempt.epoch(), attempt.number());
-                if (owned.isEmpty()) {
+                var owned = mapper.lockAttempt(attempt.run(), c.tenant(), c.user(), attempt.epoch(),
+                    attempt.number());
+                if (owned == null) {
                     throw new cn.ledgerlens.flow.FlowTypes.PausedSignal();
                 }
             }
-            int inserted = db.update("""
-                INSERT INTO intel_turn(tenant,subject,session_id,turn_id,agent,request_hash,question,result)
-                VALUES(?,?,?,?,?,?,?,?::jsonb) ON CONFLICT DO NOTHING
-                """, c.tenant(), c.user(), session, id, agent, hash, q, Data.json(result));
+            int inserted = mapper.insertTurn(c.tenant(), c.user(), session, id, agent, hash, q, Data.json(result));
             return inserted == 1 ? result : existing(c, id, hash);
         });
     }
 
     public Context load(Caller c, UUID session, String query) {
         String k = digest(Data.json(List.of(c.tenant(), c.user(), session)));
-        Long revision = db.queryForObject(
-            "SELECT coalesce(max(seq),0) FROM intel_turn WHERE tenant=? AND subject=? AND session_id=?", Long.class,
-            c.tenant(), c.user(), session);
+        Long revision = mapper.revision(c.tenant(), c.user(), session);
         String cache = "ledger:stm:" + k + ":" + revision;
         List<Turn> recent = null;
         if (cacheEnabled()) {
@@ -108,14 +100,11 @@ public class MemoryStore {
             }
         }
         if (recent == null) {
-            recent = db.query("""
-                SELECT seq,question,result FROM intel_turn WHERE tenant=? AND subject=? AND session_id=?
-                  AND created_at>now()-interval '30 days' ORDER BY seq DESC LIMIT 8
-                """, (rs, n) -> {
-                var r = Data.JSON.convertValue(Data.parse(rs.getString(3)), Result.class);
-                return new Turn(Data.cut(rs.getString(2), 640), Data.cut(r.text(), 720), r.entities(), r.intent(),
-                    rs.getLong(1));
-            }, c.tenant(), c.user(), session);
+            recent = mapper.recent(c.tenant(), c.user(), session).stream().map(row -> {
+                var result = Data.JSON.convertValue(Data.parse(row.result()), Result.class);
+                return new Turn(Data.cut(row.question(), 640), Data.cut(result.text(), 720), result.entities(),
+                    result.intent(), row.seq());
+            }).toList();
             if (cacheEnabled() && !recent.isEmpty()) {
                 try {
                     redis.getObject().opsForValue().set(cache, Data.json(recent), Duration.ofMinutes(15));
@@ -140,12 +129,9 @@ public class MemoryStore {
             kept.add(turn);
             budget -= cost;
         }
-        String summary = db.query("SELECT value FROM intel_summary WHERE tenant=? AND subject=? AND session_id=?",
-            (rs, n) -> rs.getString(1), c.tenant(), c.user(), session).stream().findFirst().orElse("");
+        String summary = mapper.summary(c.tenant(), c.user(), session).orElse("");
         Map<String, String> profile = new TreeMap<>();
-        db.query("SELECT field_name,value FROM intel_profile WHERE tenant=? AND subject=?",
-            (org.springframework.jdbc.core.RowCallbackHandler) rs -> profile.put(rs.getString(1), rs.getString(2)),
-            c.tenant(), c.user());
+        mapper.profile(c.tenant(), c.user()).forEach(row -> profile.put(row.field(), row.value()));
         return new Context(summary, List.copyOf(kept), recall(c, query), Map.copyOf(profile));
     }
 
@@ -154,25 +140,18 @@ public class MemoryStore {
     }
 
     private List<String> recall(Caller c, String q) {
-        var scored = db.query("""
-                SELECT fact,importance,extract(epoch FROM now()-created_at)/86400 FROM intel_memory
-                WHERE tenant=? AND subject=? ORDER BY created_at DESC LIMIT 160
-                """, (rs, n) -> Map.entry(rs.getString(1),
-                KnowledgeSearch.similarity(q, rs.getString(1)) * rs.getDouble(2) / (1 + Math.max(0, rs.getDouble(3)) / 60)),
-            c.tenant(), c.user());
+        var scored = mapper.recall(c.tenant(), c.user()).stream().map(row -> Map.entry(row.fact(),
+            KnowledgeSearch.similarity(q, row.fact()) * row.importance() / (1 + Math.max(0, row.ageDays()) / 60)));
         var out = new LinkedHashSet<String>();
         if (vectorEnabled()) {
             try {
                 String v = embedding(c, q);
-                out.addAll(db.query("""
-                    SELECT fact FROM intel_memory WHERE tenant=? AND subject=? AND embedding IS NOT NULL
-                    AND (embedding <=> ?::vector)<0.65 ORDER BY embedding <=> ?::vector LIMIT 4
-                    """, (rs, n) -> rs.getString(1), c.tenant(), c.user(), v, v));
+                out.addAll(mapper.nearest(c.tenant(), c.user(), v));
             } catch (RuntimeException failure) {
                 FailureLog.warn(MemoryStore.class, failure, "Vector recall unavailable, using keyword recall");
             }
         }
-        scored.stream().filter(e -> e.getValue() > 0.01).sorted(Map.Entry.<String, Double>comparingByValue().reversed())
+        scored.filter(e -> e.getValue() > 0.01).sorted(Map.Entry.<String, Double>comparingByValue().reversed())
             .limit(4).forEach(e -> out.add(e.getKey()));
         return out.stream().limit(5).toList();
     }
@@ -200,31 +179,19 @@ public class MemoryStore {
     // 先原子领取，再执行慢调用。即使进程宕机，过期租约也会让下一副本重新处理。
     @Scheduled(fixedDelayString = "${ledger.intelligence.enrich-delay:800}")
     public void enrichNext() {
-        var jobs = db.query("""
-            WITH pick AS (SELECT tenant,subject,turn_id FROM intel_turn
-                WHERE enrich_status IN ('PENDING','WORKING') AND available_at<=now()
-                ORDER BY seq LIMIT 1 FOR UPDATE SKIP LOCKED)
-            UPDATE intel_turn t SET enrich_status='WORKING', attempts=t.attempts+1,
-                available_at=now()+interval '120 seconds' FROM pick p
-            WHERE (t.tenant,t.subject,t.turn_id)=(p.tenant,p.subject,p.turn_id) RETURNING t.*
-            """, (rs, n) -> {
-            var r = Data.parse(rs.getString("result"));
-            return new Task(new Caller(rs.getString("tenant"), rs.getString("subject"), Set.of(), "memory"),
-                rs.getObject("turn_id", UUID.class), rs.getObject("session_id", UUID.class), rs.getLong("seq"),
-                rs.getString("question"), r.path("text").asText(), r.path("intent").asText(), rs.getInt("attempts"));
-        });
-        if (jobs.isEmpty()) {
+        var row = mapper.claim();
+        if (row == null) {
             return;
         }
-        Task t = jobs.get(0);
+        var result = Data.parse(row.result());
+        Task t = new Task(new Caller(row.tenant(), row.subject(), Set.of(), "memory"), row.turnId(),
+            row.sessionId(), row.seq(), row.question(), result.path("text").asText(), result.path("intent").asText(),
+            row.attempts());
         try {
             enrich(t);
         } catch (RuntimeException ex) {
             FailureLog.warn(MemoryStore.class, ex, "Memory enrichment failed for turn {} attempt {}", t.id, t.attempt);
-            db.update("""
-                UPDATE intel_turn SET enrich_status=?,available_at=now()+interval '10 seconds'
-                WHERE tenant=? AND subject=? AND turn_id=? AND attempts=?
-                """, t.attempt >= 3 ? "FAILED" : "PENDING", t.caller.tenant(), t.caller.user(), t.id, t.attempt);
+            mapper.retry(t.attempt >= 3 ? "FAILED" : "PENDING", t.caller.tenant(), t.caller.user(), t.id, t.attempt);
         }
     }
 
@@ -262,42 +229,25 @@ public class MemoryStore {
         }
         String vec = vector;
         // 摘要只覆盖有界窗口内更早的完整轮次，保留新近原文和来源轮次。
-        var old = db.query("""
-                SELECT question,result->>'text' FROM intel_turn WHERE tenant=? AND subject=? AND session_id=? AND seq<=?
-                ORDER BY seq DESC OFFSET 3 LIMIT 12
-                """, (rs, n) -> Data.cut(rs.getString(1) + " → " + rs.getString(2), 300), t.caller.tenant(),
-            t.caller.user(), t.session, t.seq);
+        var old = mapper.history(t.caller.tenant(), t.caller.user(), t.session, t.seq).stream()
+            .map(row -> Data.cut(row.question() + " → " + row.answer(), 300)).toList();
         String summary =
             old.isEmpty() ? "" : models.ask(t.caller, "提炼历史中的实体、意图和关键决策，限500字，仅输出摘要。", Data.json(old));
         String compressed = Data.cut(summary.isBlank() ? String.join("；", old) : summary, 1200);
         tx.executeWithoutResult(s -> {
-            int claim = db.update("""
-                UPDATE intel_turn SET enrich_status='DONE' WHERE tenant=? AND subject=? AND turn_id=?
-                AND enrich_status='WORKING' AND attempts=?
-                """, t.caller.tenant(), t.caller.user(), t.id, t.attempt);
+            int claim = mapper.complete(t.caller.tenant(), t.caller.user(), t.id, t.attempt);
             if (claim == 0) {
                 return;
             }
             if (score >= 0.55 && !fact.isBlank()) {
-                db.update("""
-                    INSERT INTO intel_memory(tenant,subject,turn_id,fact,importance) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING
-                    """, t.caller.tenant(), t.caller.user(), t.id, fact, score);
+                mapper.saveFact(t.caller.tenant(), t.caller.user(), t.id, fact, score);
             }
             if (vec != null) {
-                db.update("UPDATE intel_memory SET embedding=?::vector WHERE tenant=? AND subject=? AND turn_id=?", vec,
-                    t.caller.tenant(), t.caller.user(), t.id);
+                mapper.saveVector(vec, t.caller.tenant(), t.caller.user(), t.id);
             }
-            fields.forEach((k, v) -> db.update("""
-                INSERT INTO intel_profile(tenant,subject,field_name,value,source_seq) VALUES(?,?,?,?,?)
-                ON CONFLICT(tenant,subject,field_name) DO UPDATE SET value=excluded.value,source_seq=excluded.source_seq
-                WHERE intel_profile.source_seq<excluded.source_seq
-                """, t.caller.tenant(), t.caller.user(), k, v, t.seq));
+            fields.forEach((k, v) -> mapper.updateProfile(t.caller.tenant(), t.caller.user(), k, v, t.seq));
             if (!compressed.isBlank()) {
-                db.update("""
-                    INSERT INTO intel_summary(tenant,subject,session_id,value,source_seq) VALUES(?,?,?,?,?)
-                    ON CONFLICT(tenant,subject,session_id) DO UPDATE SET value=excluded.value,source_seq=excluded.source_seq
-                    WHERE intel_summary.source_seq<excluded.source_seq
-                    """, t.caller.tenant(), t.caller.user(), t.session, compressed, t.seq);
+                mapper.updateSummary(t.caller.tenant(), t.caller.user(), t.session, compressed, t.seq);
             }
         });
     }

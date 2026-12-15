@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.state.AgentStateMapper">
+    <select id="upsert" resultType="java.lang.Long" affectData="true" flushCache="true" useCache="false">
+        INSERT INTO agent_state (tenant, user_id, session_id, state_key, body, version)
+        VALUES (#{tenant}, #{owner}, #{session}, #{key}, #{body}::jsonb, 1)
+        ON CONFLICT (tenant, user_id, session_id, state_key)
+        DO UPDATE SET body = excluded.body, version = agent_state.version + 1, updated_at = now()
+        WHERE #{expected} = -1 OR agent_state.version = 0
+        RETURNING version
+    </select>
+
+    <select id="compareAndSet" resultType="java.lang.Long" affectData="true" flushCache="true" useCache="false">
+        UPDATE agent_state
+        SET body = #{body}::jsonb, version = version + 1, updated_at = now()
+        WHERE tenant = #{tenant} AND user_id = #{owner} AND session_id = #{session} AND state_key = #{key}
+            AND version = #{expected}
+        RETURNING version
+    </select>
+
+    <select id="versioned" resultType="cn.ledgerlens.state.AgentStateMapper$StateRow">
+        SELECT body, version
+        FROM agent_state
+        WHERE tenant = #{tenant} AND user_id = #{owner} AND session_id = #{session} AND state_key = #{key}
+    </select>
+
+    <select id="body" resultType="java.lang.String">
+        SELECT body::text
+        FROM agent_state
+        WHERE tenant = #{tenant} AND user_id = #{owner} AND session_id = #{session} AND state_key = #{key}
+    </select>
+
+    <select id="exists" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM agent_state WHERE tenant = #{tenant} AND user_id = #{owner} AND session_id = #{session})
+    </select>
+
+    <delete id="deleteSession">
+        DELETE FROM agent_state
+        WHERE tenant = #{tenant} AND user_id = #{owner} AND session_id = #{session}
+    </delete>
+
+    <delete id="deleteKey">
+        DELETE FROM agent_state
+        WHERE tenant = #{tenant} AND user_id = #{owner} AND session_id = #{session} AND state_key = #{key}
+    </delete>
+
+    <select id="sessions" resultType="java.lang.String">
+        SELECT DISTINCT session_id
+        FROM agent_state
+        WHERE tenant = #{tenant} AND user_id = #{owner}
+    </select>
+</mapper>

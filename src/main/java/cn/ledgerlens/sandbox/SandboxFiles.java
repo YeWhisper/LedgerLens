@@ -4,7 +4,6 @@ import cn.ledgerlens.security.Identity;
 import cn.ledgerlens.security.ThreadAccess;
 import cn.ledgerlens.shared.Problem;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,11 +21,11 @@ import java.util.UUID;
  */
 @Service
 public class SandboxFiles {
-    private final JdbcTemplate db;
+    private final SandboxMapper mapper;
     private final ThreadAccess threads;
 
-    SandboxFiles(JdbcTemplate db, ThreadAccess threads) {
-        this.db = db;
+    SandboxFiles(SandboxMapper mapper, ThreadAccess threads) {
+        this.mapper = mapper;
         this.threads = threads;
     }
 
@@ -39,14 +38,10 @@ public class SandboxFiles {
     @Transactional(rollbackFor = Exception.class)
     public Map<String, String> sync(Identity who, UUID thread, String file, byte[] content) {
         threads.requireOwner(who, thread);
-        db.query("select pg_advisory_xact_lock(hashtextextended(?,47))", rs -> {
-        }, who.tenant());
-        db.update("insert into sandbox_session(thread_id,tenant) values(?,?) on conflict do nothing", thread,
-            who.tenant());
-        db.update("update sandbox_session set updated_at=now() where thread_id=?", thread);
-        if (db.queryForObject(
-            "select count(*) from sandbox_session where tenant=? and updated_at>now()-interval '15 minutes'",
-            Integer.class, who.tenant()) > 16) {
+        mapper.lockTenant(who.tenant());
+        mapper.ensureSession(thread, who.tenant());
+        mapper.touch(thread);
+        if (mapper.sessionCount(who.tenant()) > 16) {
             throw new Problem(HttpStatus.TOO_MANY_REQUESTS, "SANDBOX_SESSION_LIMIT");
         }
         if (file != null) {
@@ -54,14 +49,10 @@ public class SandboxFiles {
             if (content == null || content.length > 24576) {
                 throw Problem.bad("SANDBOX_FILE_SIZE");
             }
-            db.update(
-                "insert into sandbox_file(thread_id,name,content) values(?,?,?) on conflict(thread_id,name) do update set content=excluded.content",
-                thread, file, content);
+            mapper.putFile(thread, file, content);
         }
         var files = new LinkedHashMap<String, String>();
-        db.query("select name,content from sandbox_file where thread_id=? order by name", rs -> {
-            files.put(rs.getString(1), Base64.getEncoder().encodeToString(rs.getBytes(2)));
-        }, thread);
+        mapper.files(thread).forEach(row -> files.put(row.name(), Base64.getEncoder().encodeToString(row.content())));
         if (files.size() > 8) {
             throw Problem.bad("SANDBOX_FILE_LIMIT");
         }
@@ -70,6 +61,6 @@ public class SandboxFiles {
 
     @Scheduled(fixedDelay = 600000)
     void expire() {
-        db.update("delete from sandbox_session where updated_at<now()-interval '1 day'");
+        mapper.expire();
     }
 }

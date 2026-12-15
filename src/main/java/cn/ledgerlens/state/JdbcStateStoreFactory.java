@@ -2,7 +2,6 @@ package cn.ledgerlens.state;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agentscope.core.state.AgentStateStore;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /**
@@ -13,15 +12,15 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class JdbcStateStoreFactory {
-    private final JdbcTemplate db;
+    private final AgentStateMapper mapper;
     private final ObjectMapper json;
 
-    public JdbcStateStoreFactory(JdbcTemplate db, ObjectMapper json) {
-        this.db = db;
+    public JdbcStateStoreFactory(AgentStateMapper mapper, ObjectMapper json) {
+        this.mapper = mapper;
         this.json = json;
     }
 
     public AgentStateStore forTenant(String tenant) {
-        return new JdbcAgentStateStore(db, json, tenant);
+        return new JdbcAgentStateStore(mapper, json, tenant);
     }
 }

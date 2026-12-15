@@ -17,6 +17,13 @@ public final class InputPrivacy {
     private InputPrivacy() {
     }
 
+    /**
+     * 从文本中删除所有个人联系方式。
+     *
+     * @param text      待处理的文本
+     * @param maxLength 删除后的文本最大长度
+     * @return 删除后的文本
+     */
     public static String redact(String text, int maxLength) {
         String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC);
         String result = NUMBER.matcher(EMAIL.matcher(normalized).replaceAll("[邮箱]")).replaceAll("[号码]");

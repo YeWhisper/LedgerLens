@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.ops.asset.AssetRegistryMapper">
+    <select id="policies" resultType="cn.ledgerlens.ops.asset.AssetRegistryMapper$PolicyRow">
+        SELECT a.name, a.rollout, a.stable, s.body AS stable_body, a.candidate, c.body AS candidate_body
+        FROM ops_asset a
+        LEFT JOIN ops_version s ON (s.tenant, s.kind, s.name, s.version) = (a.tenant, a.kind, a.name, a.stable)
+        LEFT JOIN ops_version c ON (c.tenant, c.kind, c.name, c.version) = (a.tenant, a.kind, a.name, a.candidate)
+        WHERE a.tenant = #{tenant} AND a.kind = 'KNOWLEDGE'
+          AND (s.body->>'policyRef' IN (#{previousRef}, #{currentRef})
+               OR c.body->>'policyRef' IN (#{previousRef}, #{currentRef}))
+    </select>
+
+    <select id="published" resultType="cn.ledgerlens.ops.asset.AssetRegistryMapper$PublishedRow">
+        SELECT a.name, s.body AS stable_body, c.body AS candidate_body, a.rollout
+        FROM ops_asset a
+        LEFT JOIN ops_version s ON (s.tenant, s.kind, s.name, s.version) = (a.tenant, a.kind, a.name, a.stable)
+        LEFT JOIN ops_version c ON (c.tenant, c.kind, c.name, c.version) = (a.tenant, a.kind, a.name, a.candidate)
+        WHERE a.tenant = #{tenant} AND a.kind = #{kind}
+          AND (a.stable IS NOT NULL OR a.candidate IS NOT NULL OR EXISTS (
+              SELECT 1 FROM ops_release r
+              WHERE (r.tenant, r.kind, r.name) = (a.tenant, a.kind, a.name)
+          ))
+        ORDER BY a.name
+    </select>
+</mapper>

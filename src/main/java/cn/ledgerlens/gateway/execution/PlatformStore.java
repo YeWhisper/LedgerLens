@@ -5,6 +5,8 @@ import cn.ledgerlens.documents.Documents;
 import cn.ledgerlens.flow.FlowTypes.Node;
 import cn.ledgerlens.flow.FlowTypes.Plan;
 import cn.ledgerlens.flow.FlowTypes.Strategy;
+import cn.ledgerlens.intelligence.context.PolicyResearch;
+import cn.ledgerlens.intelligence.context.PolicyResearch.Investigation;
 import cn.ledgerlens.observability.BizEvent;
 import cn.ledgerlens.observability.BizLogger;
 import cn.ledgerlens.ops.asset.AssetRegistry;
@@ -23,7 +25,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -39,7 +40,8 @@ import static cn.ledgerlens.gateway.execution.PlatformInput.Request;
 public class PlatformStore {
     private final ThreadAccess threads;
     private final PortfolioSnapshots research;
-    private final JdbcTemplate db;
+    private final PolicyResearch policyResearch;
+    private final GatewayMapper gateway;
     private final ObjectMapper mapper;
     private final JsonCodec json;
     private final AssetRegistry assets;
@@ -49,13 +51,15 @@ public class PlatformStore {
     private final cn.ledgerlens.intelligence.connector.UserEntitlements entitlements;
     private final org.springframework.transaction.support.TransactionTemplate tx;
 
-    PlatformStore(ThreadAccess threads, PortfolioSnapshots research, JdbcTemplate db, ObjectMapper mapper,
+    PlatformStore(ThreadAccess threads, PortfolioSnapshots research, GatewayMapper gateway, ObjectMapper mapper,
         JsonCodec json, AssetRegistry assets, Documents docs, RunObservation observation, BizLogger logs,
+        PolicyResearch policyResearch,
         cn.ledgerlens.intelligence.connector.UserEntitlements entitlements,
         org.springframework.transaction.support.TransactionTemplate tx) {
         this.threads = threads;
         this.research = research;
-        this.db = db;
+        this.policyResearch = policyResearch;
+        this.gateway = gateway;
         this.mapper = mapper;
         this.json = json;
         this.assets = assets;
@@ -82,6 +86,15 @@ public class PlatformStore {
         if (replay.isPresent()) {
             return replay.get();
         }
+        // 仅新建会话可指定研究对象。追问从本人的历史任务恢复，检索不占用租户入队锁。
+        var prior = input.threadId() == null ? null : previousInvestigation(who, input.threadId());
+        var focus = prior == null ? input.focus() : prior.focus();
+        if (focus != null && (input.workflow() != null || !"assistant".equals(input.agent())
+            || input.snapshotId() != null || (input.intentOverride() != null && !input.intentOverride().isNull())
+            || !input.documents().isEmpty()
+            || !input.controls().isEmpty())) {
+            throw Problem.bad("RESEARCH_CONTEXT_LOCKED");
+        }
         Plan plan;
         if (input.workflow() == null) {
             plan =
@@ -94,7 +107,7 @@ public class PlatformStore {
         }
         checkAgents(who, plan);
         Plan mounted = null;
-        if (plan.strategy() == Strategy.ONE_AGENT) {
+        if (focus == null && plan.strategy() == Strategy.ONE_AGENT) {
             var ref = assets.active(who.tenant(), "AGENT", plan.nodes().get(0).agent(), who.user())
                 .map(v -> v.path("mountedWorkflow").asText("")).orElse("");
             if (!ref.isBlank()) {
@@ -104,31 +117,47 @@ public class PlatformStore {
             }
         }
         final Plan pinned = mounted;
+        String question = InputPrivacy.redact(input.question(), 3000);
+        var investigation = focus == null ? null : policyResearch.investigate(who, focus, question, prior);
         // 对外授权已完成，事务只对通过审核的计划快照做入队、配额和幂等检查。
-        return tx.execute(t -> enqueue(who, input, id, fingerprint, plan, pinned));
+        return tx.execute(t -> enqueue(who, input, id, fingerprint, plan, pinned, question, investigation));
+    }
+
+    private Investigation previousInvestigation(Identity who, UUID thread) {
+        var stored = gateway.latestEvidence(thread, who.tenant(), who.user());
+        return stored == null ? null : authorizedInvestigation(who, stored);
+    }
+
+    private Investigation authorizedInvestigation(Identity who, String stored) {
+        var investigation = json.read(stored, Investigation.class);
+        if (!who.scopes().containsAll(investigation.previous().requiredScopes())
+            || !who.scopes().containsAll(investigation.current().requiredScopes())) {
+            throw new Problem(HttpStatus.FORBIDDEN, "RESEARCH_SCOPE_REQUIRED");
+        }
+        return investigation;
     }
 
     private Optional<Ticket> replay(Identity who, UUID id, String fingerprint) {
-        return db.query("SELECT thread_id,fingerprint FROM gw_run WHERE id=? AND tenant=? AND owner_id=?", (rs, n) -> {
-            if (!fingerprint.equals(rs.getString(2))) {
-                throw Problem.conflict("RUN_ID_REUSED");
-            }
-            return new Ticket(id, rs.getObject(1, UUID.class));
-        }, id, who.tenant(), who.user()).stream().findFirst();
+        var row = gateway.findSubmission(id, who.tenant(), who.user());
+        if (row == null) {
+            return Optional.empty();
+        }
+        if (!fingerprint.equals(row.getFingerprint())) {
+            throw Problem.conflict("RUN_ID_REUSED");
+        }
+        return Optional.of(new Ticket(id, row.getThreadId()));
     }
 
-    private Ticket enqueue(Identity who, Request input, UUID id, String fingerprint, Plan plan, Plan mounted) {
-        db.query("SELECT pg_advisory_xact_lock(hashtextextended(?,31))", rs -> {
-        }, who.tenant());
+    private Ticket enqueue(Identity who, Request input, UUID id, String fingerprint, Plan plan, Plan mounted,
+        String question, Investigation investigation) {
+        gateway.lockTenant(who.tenant());
         var replay = replay(who, id, fingerprint);
         if (replay.isPresent()) {
             return replay.get();
         }
-        if (db.queryForObject("SELECT count(*) FROM gw_run WHERE tenant=? AND state IN ('QUEUED','RUNNING','PAUSED')",
-            Integer.class, who.tenant()) >= 100) {
+        if (gateway.activeCount(who.tenant()) >= 100) {
             throw new Problem(HttpStatus.TOO_MANY_REQUESTS, "TENANT_QUEUE_FULL");
         }
-        String question = InputPrivacy.redact(input.question(), 3000);
         String excerpts = docs.excerpts(who.tenant(), who.user(), input.documents(), question);
         if (input.snapshotId() != null) {
             research.read(who.tenant(), input.snapshotId());
@@ -141,24 +170,21 @@ public class PlatformStore {
             throw new Problem(HttpStatus.FORBIDDEN, "GATEWAY_POLICY_BLOCK");
         }
         UUID thread = input.threadId() == null ? UUID.randomUUID() : input.threadId();
-        db.update("INSERT INTO gw_thread(id,tenant,owner_id,title) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", thread,
-            who.tenant(), who.user(), question.substring(0, Math.min(70, question.length())));
+        String title = investigation == null ? question : investigation.focus().instrument() + " · "
+            + investigation.selection().current().asOf() + " · " + question;
+        gateway.ensureThread(thread, who.tenant(), who.user(), title.substring(0, Math.min(70, title.length())));
         threads.requireOwner(who, thread);
-        if (db.queryForObject(
-            "SELECT EXISTS(SELECT 1 FROM gw_run WHERE thread_id=? AND state IN ('QUEUED','RUNNING','PAUSED'))",
-            Boolean.class, thread)) {
+        if (gateway.activeThread(thread)) {
             throw Problem.conflict("THREAD_HAS_ACTIVE_RUN");
         }
         var persisted =
             new Request(thread, id, question, input.workflow(), input.agent(), input.documents(), input.controls(),
                 input.intentOverride(), input.snapshotId());
         var parent = observation.current();
-        int count = db.update("""
-                INSERT INTO gw_run(id,thread_id,tenant,owner_id,fingerprint,payload,scopes,plan,mounted_plan,state,parent_trace_id,parent_span_id,parent_sampled)
-                VALUES(?,?,?,?,?,?::jsonb,?::jsonb,?::jsonb,?::jsonb,'QUEUED',?,?,?) ON CONFLICT DO NOTHING
-                """, id, thread, who.tenant(), who.user(), fingerprint, json.write(persisted), json.write(who.scopes()),
-            json.write(plan), mounted == null ? null : json.write(mounted), parent.traceId(), parent.spanId(),
-            parent.sampled());
+        var submission = new GatewayMapper.Submission(id, thread, who.tenant(), who.user(), fingerprint,
+            json.write(persisted), json.write(who.scopes()), json.write(plan), mounted == null ? null : json.write(mounted),
+            parent.traceId(), parent.spanId(), parent.sampled(), investigation == null ? null : json.write(investigation));
+        int count = gateway.enqueue(submission);
         if (count == 0) {
             throw Problem.conflict("RUN_ID_UNAVAILABLE");
         }
@@ -166,6 +192,9 @@ public class PlatformStore {
         insert(id, "MESSAGES_SNAPSHOT",
             Map.of("messages", List.of(Map.of("id", id + "-user", "role", "user", "content", question))));
         insert(id, "STATE_SNAPSHOT", Map.of("snapshot", Map.of("state", "QUEUED", "controls", input.controls())));
+        if (investigation != null) {
+            insert(id, "CUSTOM", Map.of("name", "holding_research", "value", investigation));
+        }
         if ("warn".equalsIgnoreCase(decision.action())) {
             insert(id, "CUSTOM", Map.of("name", "gateway_warning", "value", Map.of("score", decision.score())));
         }
@@ -195,62 +224,60 @@ public class PlatformStore {
         if (!owned(job)) {
             throw Problem.conflict("RUN_LEASE_LOST");
         }
-        db.update("INSERT INTO gw_mount(child_id,run_id) VALUES (?,?) ON CONFLICT DO NOTHING", child, job.id());
+        gateway.linkChild(child, job.id());
     }
 
     public State state(Identity who, UUID id) {
-        return db.query("SELECT thread_id,state,result FROM gw_run WHERE id=? AND tenant=? AND owner_id=?",
-            (rs, n) -> new State(id, rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3)), id, who.tenant(),
-            who.user()).stream().findFirst().orElseThrow(Problem::missing);
+        // 轮询、事件流与回放都经过此授权入口。撤销制度权限后，不再返回含受限原文的事件或答复。
+        var row = gateway.state(id, who.tenant(), who.user(), json.write(who.scopes())).orElseThrow(Problem::missing);
+        return new State(id, row.thread(), row.state(), row.result());
     }
 
     public List<Map<String, Object>> history(Identity who, UUID thread) {
         threads.requireOwner(who, thread);
-        return db.queryForList("""
-            SELECT id AS "runId",payload->>'question' AS question,result AS answer,state,created_at AS "createdAt"
-            FROM gw_run WHERE thread_id=? AND tenant=? AND owner_id=? ORDER BY created_at DESC LIMIT 100
-            """, thread, who.tenant(), who.user());
+        var rows = gateway.history(thread, who.tenant(), who.user());
+        for (var row : rows) {
+            String stored = (String) row.remove("investigation");
+            if (stored != null) {
+                row.put("investigation", authorizedInvestigation(who, stored));
+            }
+        }
+        return rows;
+    }
+
+    /** 只取本会话已完成的问题和回答，避免把其他组合的长期记忆引入当前分析。 */
+    List<Map<String, Object>> recentResearch(Job job) {
+        return gateway.recentResearch(job.thread(), job.who().tenant(), job.who().user());
     }
 
     public List<Map<String, Object>> threads(Identity who) {
-        return db.queryForList(
-            "SELECT id,title,created_at FROM gw_thread WHERE tenant=? AND owner_id=? ORDER BY created_at DESC LIMIT 100",
-            who.tenant(), who.user());
+        return gateway.threads(who.tenant(), who.user());
     }
 
     @Transactional(rollbackFor = Exception.class)
     public Optional<Job> claim() {
         // 用数据库时钟发放租约，SDK 推理发生在提交事务之后。长任务由独立的心跳续约。
-        var tasks = db.query("""
-            SELECT * FROM gw_run WHERE (state='QUEUED' AND available_at<=now()) OR (state='RUNNING' AND lease_until<=now())
-            ORDER BY available_at,created_at LIMIT 1 FOR UPDATE SKIP LOCKED
-            """, (rs, n) -> new Job(rs.getObject("id", UUID.class), rs.getObject("thread_id", UUID.class),
-            new Identity(rs.getString("tenant"), rs.getString("owner_id"),
-                Set.of(json.read(rs.getString("scopes"), String[].class))),
-            json.read(rs.getString("payload"), Request.class), json.read(rs.getString("plan"), Plan.class),
-            rs.getString("mounted_plan") == null ? null : json.read(rs.getString("mounted_plan"), Plan.class),
-            rs.getInt("attempt") + 1, rs.getInt("resume_epoch"),
-            new RunObservation.Parent(rs.getString("parent_trace_id"), rs.getString("parent_span_id"),
-                rs.getObject("parent_sampled", Boolean.class))));
-        if (tasks.isEmpty()) {
+        var row = gateway.lockNext();
+        if (row == null) {
             return Optional.empty();
         }
-        Job job = tasks.get(0);
+        var who = new Identity(row.getTenant(), row.getOwnerId(), Set.of(json.read(row.getScopes(), String[].class)));
+        var job = new Job(row.getId(), row.getThreadId(), who, json.read(row.getPayload(), Request.class),
+            json.read(row.getPlan(), Plan.class), row.getMountedPlan() == null ? null : json.read(row.getMountedPlan(), Plan.class),
+            row.getAttempt() + 1, row.getResumeEpoch(),
+            row.getInvestigation() == null ? null : authorizedInvestigation(who, row.getInvestigation()),
+            new RunObservation.Parent(row.getParentTraceId(), row.getParentSpanId(), row.getParentSampled()));
         if (job.attempt() > 3) {
             terminalFailure(job.id());
             return Optional.empty();
         }
-        db.update("UPDATE gw_run SET state='RUNNING',attempt=?,lease_until=now()+interval '90 seconds' WHERE id=?",
-            job.attempt(), job.id());
+        gateway.startAttempt(job.attempt(), job.id());
         insert(job.id(), "CUSTOM", Map.of("name", "execution_attempt", "value", job.attempt()));
         return Optional.of(job);
     }
 
     boolean renew(Job j) {
-        return db.update("""
-            UPDATE gw_run SET lease_until=now()+interval '90 seconds'
-            WHERE id=? AND state='RUNNING' AND attempt=? AND resume_epoch=? AND lease_until>now()
-            """, j.id(), j.attempt(), j.resumeEpoch()) == 1;
+        return gateway.renew(j.id(), j.attempt(), j.resumeEpoch()) == 1;
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -266,15 +293,12 @@ public class PlatformStore {
             return;
         }
         boolean paused = "PAUSED".equals(status);
-        if (paused && db.queryForObject("SELECT EXISTS(SELECT 1 FROM flow_instance WHERE id=? AND status='READY')",
-            Boolean.class, j.id())) {
+        if (paused && gateway.ready(j.id())) {
             // 用户可能在旧 worker 把 PAUSED 写回网关之前就按了恢复。
-            db.update("UPDATE gw_run SET state='QUEUED',attempt=0,available_at=now(),lease_until=NULL WHERE id=?",
-                j.id());
+            gateway.requeue(j.id());
             return;
         }
-        db.update("UPDATE gw_run SET state=?,result=?,lease_until=NULL WHERE id=?", paused ? "PAUSED" : "DONE", text,
-            j.id());
+        gateway.finish(paused ? "PAUSED" : "DONE", text, j.id());
         insert(j.id(), "STATE_DELTA",
             Map.of("delta", List.of(Map.of("op", "replace", "path", "/state", "value", paused ? "PAUSED" : "DONE"))));
         if (!paused) {
@@ -298,31 +322,26 @@ public class PlatformStore {
             terminalFailure(job.id());
             return;
         }
-        db.update(
-            "UPDATE gw_run SET state='QUEUED',lease_until=NULL,available_at=now()+interval '3 seconds' WHERE id=?",
-            job.id());
+        gateway.retry(job.id());
         insert(job.id(), "CUSTOM", Map.of("name", "retry", "value", job.attempt()));
     }
 
     private void terminalFailure(UUID id) {
-        db.update("UPDATE gw_run SET state='FAILED',lease_until=NULL WHERE id=?", id);
+        gateway.fail(id);
         insert(id, "RUN_ERROR", Map.of("message", "执行失败，查看流程事件和服务端故障记录", "code", "EXECUTION_FAILED"));
     }
 
     private boolean owned(Job j) {
-        return !db.query(
-            "SELECT id FROM gw_run WHERE id=? AND attempt=? AND resume_epoch=? AND state='RUNNING' AND lease_until>now() FOR UPDATE",
-            (rs, n) -> rs.getObject(1), j.id(), j.attempt(), j.resumeEpoch()).isEmpty();
+        return gateway.lockLease(j.id(), j.attempt(), j.resumeEpoch()) != null;
     }
 
     @Transactional(rollbackFor = Exception.class)
     public void onFlow(UUID run, String tenant, String owner, String kind, String node, String detail) {
         // 与流程事务一起提交，序列化本 run 的事件发布，重连游标不会跳过迟提交的事件。
-        var parents = db.queryForList("SELECT run_id FROM gw_mount WHERE child_id=?", UUID.class, run);
+        var parents = gateway.parentRuns(run);
         if (!parents.isEmpty()) {
             UUID parent = parents.get(0);
-            var rows = db.queryForList("SELECT state FROM gw_run WHERE id=? AND tenant=? AND owner_id=? FOR UPDATE",
-                String.class, parent, tenant, owner);
+            var rows = gateway.lockState(parent, tenant, owner);
             if (rows.equals(List.of("RUNNING"))) {
                 insert(parent, "CUSTOM", Map.of("name", "child_workflow", "value",
                     Map.of("childRunId", run, "phase", kind, "node", Objects.toString(node, ""), "detail",
@@ -330,22 +349,19 @@ public class PlatformStore {
             }
             return;
         }
-        var states = db.query("SELECT state FROM gw_run WHERE id=? AND tenant=? AND owner_id=? FOR UPDATE",
-            (rs, n) -> rs.getString(1), run, tenant, owner);
+        var states = gateway.lockState(run, tenant, owner);
         if (states.isEmpty() || List.of("DONE", "FAILED").contains(states.get(0))) {
             return;
         }
         switch (kind) {
             case "STEP_STARTED", "STEP_FINISHED" -> insert(run, kind, Map.of("stepName", node == null ? "flow" : node));
             case "PAUSED" -> {
-                db.update("UPDATE gw_run SET state='PAUSED',lease_until=NULL WHERE id=? AND state='RUNNING'", run);
+                gateway.pause(run);
                 insert(run, "STATE_DELTA",
                     Map.of("delta", List.of(Map.of("op", "replace", "path", "/state", "value", "PAUSED"))));
             }
             case "RESUMED" -> {
-                db.update(
-                    "UPDATE gw_run SET state='QUEUED',attempt=0,available_at=now(),resume_epoch=resume_epoch+1 WHERE id=? AND state='PAUSED'",
-                    run);
+                gateway.resume(run);
                 insert(run, "CUSTOM", Map.of("name", "resumed", "value", true));
             }
             default -> insert(run, "CUSTOM", Map.of("name", "flow", "value",
@@ -357,12 +373,12 @@ public class PlatformStore {
         var event = new LinkedHashMap<String, Object>(payload);
         event.put("type", type);
         event.put("timestamp", System.currentTimeMillis());
-        db.update("INSERT INTO gw_event(run_id,event) VALUES(?,?::jsonb)", id, json.write(event));
+        gateway.appendEvent(id, json.write(event));
     }
 
     public List<Frame> frames(UUID id, long after) {
-        return db.query("SELECT seq,event FROM gw_event WHERE run_id=? AND seq>? ORDER BY seq LIMIT 96",
-            (rs, n) -> new Frame(rs.getLong(1), json.read(rs.getString(2), JsonNode.class)), id, after);
+        return gateway.frames(id, after).stream()
+            .map(row -> new Frame(row.id(), json.read(row.event(), JsonNode.class))).toList();
     }
 
     /**
@@ -375,7 +391,7 @@ public class PlatformStore {
      * 后台领取的任务快照，携带执行身份、计划和本次写回的租约信息。
      */
     record Job(UUID id, UUID thread, Identity who, Request input, Plan plan, Plan mounted, int attempt, int resumeEpoch,
-               RunObservation.Parent trace) {
+               Investigation investigation, RunObservation.Parent trace) {
     }
 
     /**

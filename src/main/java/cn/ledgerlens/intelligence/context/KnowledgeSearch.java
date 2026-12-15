@@ -31,11 +31,13 @@ public class KnowledgeSearch {
     }
 
     static double similarity(String query, String document) {
-        var q = tokens(query);
+        return similarity(tokens(query), tokens(document));
+    }
+
+    private static double similarity(Set<String> q, Set<String> doc) {
         if (q.isEmpty()) {
             return 0;
         }
-        var doc = tokens(document);
         int n = 0;
         for (var token : q) {
             if (doc.contains(token)) {
@@ -59,6 +61,37 @@ public class KnowledgeSearch {
             }
         }
         return set;
+    }
+
+    /** 在已确认版本的制度内检索，优先明确条号和追问，再参考证券变动与上一轮条款。 */
+    List<Hit> policy(JsonNode documents, String question, String context, List<String> previous) {
+        var query = tokens(question);
+        var subject = tokens(context);
+        var hits = new ArrayList<Hit>();
+        for (var doc : documents) {
+            String source = doc.path("source").asText("");
+            String title = doc.path("title").asText("");
+            String text = doc.path("text").asText("");
+            if (source.isBlank() || title.isBlank() || text.isBlank() || text.length() > 1800) {
+                continue;
+            }
+            var terms = tokens(title + " " + text + " " + String.join(" ", Data.strings(doc.path("tags"))));
+            double score = similarity(query, terms) + 0.25 * similarity(subject, terms);
+            if (question.contains(source)) {
+                score += 2;
+            }
+            int last = previous.indexOf(source);
+            if (last >= 0) {
+                score += 0.04 / (last + 1);
+            }
+            if (score > 0) {
+                hits.add(new Hit(title, text, source, score));
+            }
+        }
+        var ranked = hits.stream().sorted(Comparator.comparingDouble(Hit::score).reversed()
+            .thenComparing(Hit::source)).limit(3).toList();
+        logs.record(BizEvent.Layer.KNOWLEDGE, "policy", "ok", Map.of("hits", Integer.toString(ranked.size())));
+        return ranked;
     }
 
     public List<Hit> search(Map<String, JsonNode> sources, List<String> chosen, Caller caller, String query,

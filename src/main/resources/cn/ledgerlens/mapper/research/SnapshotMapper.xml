@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.research.SnapshotMapper">
+    <insert id="insertIfAbsent">
+        INSERT INTO snapshot (tenant, id, payload, imported_by)
+        VALUES (#{tenant}, #{id}, #{body}::jsonb, #{owner})
+        ON CONFLICT (tenant, id) DO NOTHING
+    </insert>
+
+    <select id="matches" resultType="java.lang.Boolean">
+        SELECT payload = #{body}::jsonb
+        FROM snapshot
+        WHERE tenant = #{tenant} AND id = #{id}
+    </select>
+
+    <select id="payload" resultType="java.lang.String">
+        SELECT payload
+        FROM snapshot
+        WHERE tenant = #{tenant} AND id = #{id}
+    </select>
+</mapper>

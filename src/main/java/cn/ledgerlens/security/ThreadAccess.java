@@ -1,7 +1,6 @@
 package cn.ledgerlens.security;
 
 import cn.ledgerlens.shared.Problem;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.util.UUID;
@@ -14,15 +13,14 @@ import java.util.UUID;
  */
 @Component
 public class ThreadAccess {
-    private final JdbcTemplate db;
+    private final ThreadMapper mapper;
 
-    public ThreadAccess(JdbcTemplate db) {
-        this.db = db;
+    public ThreadAccess(ThreadMapper mapper) {
+        this.mapper = mapper;
     }
 
     public void requireOwner(Identity who, UUID thread) {
-        if (!db.queryForObject("SELECT EXISTS(SELECT 1 FROM gw_thread WHERE id=? AND tenant=? AND owner_id=?)",
-            Boolean.class, thread, who.tenant(), who.user())) {
+        if (!mapper.owned(thread, who.tenant(), who.user())) {
             throw Problem.missing();
         }
     }

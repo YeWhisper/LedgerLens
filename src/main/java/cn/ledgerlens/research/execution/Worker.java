@@ -8,7 +8,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * 定期从投研队列领取任务，驱动持仓检查并将成功或失败结果交还队列。
+ * 定时任务 从投研队列领取任务，驱动持仓检查并将成功或失败结果交还队列。
  *
  * @author LedgerLens
  * @since 2.0.0
@@ -26,13 +26,22 @@ class Worker {
         this.metrics = metrics;
     }
 
+
+    /**
+     * 从投研队列领取任务，驱动持仓检查并将成功或失败结果交还队列。
+     *
+     * 默认每300毫秒执行一次
+     */
     @Scheduled(fixedDelayString = "${ledger.poll-ms:300}")
     void poll() {
         queue.claim().ifPresent(job -> {
+            // 领取完任务存在就 执行任务
             try (var trace = FailureLog.bind(job.id().toString().replace("-", ""))) {
+                // 开始计时
                 Timer.Sample clock = Timer.start(metrics);
                 String outcome = "error";
                 try {
+                    // 执行任务
                     var out = engine.execute(job);
                     outcome = queue.finish(job, out) ? out.state() : "expired";
                 } catch (RuntimeException e) {

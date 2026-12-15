@@ -2,13 +2,6 @@ package cn.ledgerlens.security.http;
 
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.jwk.RSAKey;
-import java.net.URI;
-import java.security.KeyFactory;
-import java.security.interfaces.RSAPublicKey;
-import java.security.spec.X509EncodedKeySpec;
-import java.util.Base64;
-import java.util.List;
-import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -26,6 +19,14 @@ import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.web.SecurityFilterChain;
 
+import java.net.URI;
+import java.security.KeyFactory;
+import java.security.interfaces.RSAPublicKey;
+import java.security.spec.X509EncodedKeySpec;
+import java.util.Base64;
+import java.util.List;
+import java.util.regex.Pattern;
+
 /**
  * 配置 API 的身份验证及访问规则，并按部署模式选择 JWT 验签方式。
  *
@@ -36,6 +37,9 @@ import org.springframework.security.web.SecurityFilterChain;
 class SecurityConfig {
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9@._:/-]{0,119}");
 
+    /**
+     * 配置 API 的身份验证及访问规则，并按部署模式选择 JWT 验签方式。
+     */
     @Bean
     @org.springframework.core.annotation.Order(1)
     SecurityFilterChain apiSecurity(HttpSecurity http, @Value("${ledger.starter.enabled:false}") boolean embedded,
@@ -44,14 +48,14 @@ class SecurityConfig {
         if (embedded) {
             http.securityMatcher("/v1/runs/**", "/v1/reviews", "/v1/snapshots/**", "/v1/ops/**", "/v1/flows/**",
                 "/v2/runs/**", "/v2/threads/**", "/v2/documents/**", "/v2/messages", "/v2/text", "/v2/peers/**",
-                "/v2/a2a/**", "/v2/ag-ui/**", "/console/**", "/studio/**", "/.well-known/agent-card.json",
-                "/review/**", "/v1/session", "/v1/session/login", "/actuator/prometheus");
+                "/v2/a2a/**", "/v2/ag-ui/**", "/.well-known/agent-card.json",
+                "/review/config", "/v1/session", "/v1/session/login", "/actuator/prometheus");
         }
         return http.csrf(csrf -> csrf.disable())
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS)).authorizeHttpRequests(
                 a -> a.dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC,
                         jakarta.servlet.DispatcherType.ERROR).permitAll()
-                    .requestMatchers(HttpMethod.GET, "/", "/review/**", "/console/**", "/studio/**", "/.well-known/agent-card.json")
+                    .requestMatchers(HttpMethod.GET, "/review/config", "/.well-known/agent-card.json")
                     .permitAll().requestMatchers(HttpMethod.POST, "/v1/session/login").permitAll()
                     // 运营账号也需要读取自己的身份，以进入配置运营页。
                     .requestMatchers(HttpMethod.GET, "/v1/session").hasAnyAuthority("SCOPE_research", "SCOPE_review", "SCOPE_ops")

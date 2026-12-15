@@ -36,14 +36,18 @@ class ResearchController {
         return new Actor(token.getToken().getClaimAsString("tenant_id"), token.getName(),
             token.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("SCOPE_review")));
     }
-
+    /**
+     * 导入估值快照。
+     */
     @PutMapping("/snapshots/{id}")
     ResponseEntity<?> snapshot(JwtAuthenticationToken jwt, @PathVariable UUID id,
         @Valid @RequestBody Snapshot snapshot) {
         boolean created = snapshots.importSnapshot(actor(jwt), id, snapshot);
         return ResponseEntity.status(created ? 201 : 200).body(Map.of("snapshotId", id));
     }
-
+    /**
+     * 提交检查申请。
+     */
     @PostMapping("/runs")
     ResponseEntity<?> submit(JwtAuthenticationToken jwt, @RequestHeader("Idempotency-Key") String key,
         @Valid @RequestBody Question question) {
@@ -51,28 +55,39 @@ class ResearchController {
         return ResponseEntity.status(ticket.replay() ? 200 : 202).location(URI.create("/v1/runs/" + ticket.id()))
             .body(ticket);
     }
-
+    /**
+     * 获取检查申请报告。
+     */
     @GetMapping("/runs/{id}")
     RunStore.View view(JwtAuthenticationToken jwt, @PathVariable UUID id) {
         return store.view(actor(jwt), id);
     }
 
+    /**
+     * 获取检查申请时间线。
+     */
     @GetMapping("/runs/{id}/events")
     List<RunStore.Event> events(JwtAuthenticationToken jwt, @PathVariable UUID id) {
         return store.timeline(actor(jwt), id);
     }
-
+    /**
+     * 获取检查申请依据。
+     */
     @GetMapping("/runs/{id}/evidence")
     RunStore.Evidence evidence(JwtAuthenticationToken jwt, @PathVariable UUID id) {
         return store.evidence(actor(jwt), id);
     }
-
+    /**
+     * 获取待处理检查申请列表。
+     */
     @GetMapping("/reviews")
     List<RunStore.Pending> pending(JwtAuthenticationToken jwt, @RequestParam(required = false) UUID after,
         @RequestParam(defaultValue = "25") int limit) {
         return store.pending(actor(jwt), after, limit);
     }
-
+    /**
+     * 处理检查申请。
+     */
     @PostMapping("/runs/{id}/review")
     RunStore.View review(JwtAuthenticationToken jwt, @PathVariable UUID id, @Valid @RequestBody Review review) {
         return store.review(actor(jwt), id, review);

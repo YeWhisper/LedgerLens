@@ -2,6 +2,12 @@ package cn.ledgerlens.security.login;
 
 import cn.ledgerlens.shared.Problem;
 import jakarta.annotation.PostConstruct;
+import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.stereotype.Service;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -9,12 +15,6 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.Semaphore;
-import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
-import org.springframework.context.annotation.Profile;
-import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
-import org.springframework.stereotype.Service;
 
 /** 初始化三个岗位账号，并用数据库中的密码摘要、岗位和租户认证登录请求。 */
 @Service
@@ -23,31 +23,33 @@ import org.springframework.stereotype.Service;
 class WorkbenchAccounts {
     private static final int MAX_PASSWORD_BYTES = 72;
     private static final SecureRandom RANDOM = new SecureRandom();
-    private final JdbcTemplate db;
+    private final AccountMapper mapper;
     private final AccountFiles files;
     private final BCryptPasswordEncoder passwords = new BCryptPasswordEncoder(12);
     private final String dummyHash = passwords.encode(randomPassword());
     private final Semaphore passwordChecks = new Semaphore(4);
 
-    WorkbenchAccounts(JdbcTemplate db, AccountFiles files) {
-        this.db = db;
+    WorkbenchAccounts(AccountMapper mapper, AccountFiles files) {
+        this.mapper = mapper;
         this.files = files;
     }
 
+    /**
+     * init 初始化
+     * @throws IOException
+     */
     @PostConstruct
     void provision() throws IOException {
         for (String role : List.of("analyst", "reviewer", "operator")) {
-            if (Boolean.TRUE.equals(db.queryForObject(
-                "SELECT EXISTS (SELECT 1 FROM workbench_account WHERE username=?)", Boolean.class, role))) {
+            if (mapper.existsByUsername(role)) {
                 continue;
             }
+            // 生成文件并返回文件内容初始口令
             byte[] initial = files.readOrCreate(role + ".password",
                 () -> randomPassword().getBytes(StandardCharsets.UTF_8));
             try {
-                db.update("""
-                    INSERT INTO workbench_account(username,tenant_id,password_hash,role_name)
-                    VALUES (?,'local-desk',?,?) ON CONFLICT (username) DO NOTHING
-                    """, role, passwords.encode(new String(initial, StandardCharsets.UTF_8)), role);
+                // 保存
+                mapper.initialize(role, passwords.encode(new String(initial, StandardCharsets.UTF_8)), role);
             } finally {
                 Arrays.fill(initial, (byte) 0);
             }
@@ -59,34 +61,26 @@ class WorkbenchAccounts {
             || password.isEmpty() || password.getBytes(StandardCharsets.UTF_8).length > MAX_PASSWORD_BYTES) {
             throw denied();
         }
+        // 限制并发登录
         if (!passwordChecks.tryAcquire()) {
             throw new Problem(HttpStatus.TOO_MANY_REQUESTS, "LOGIN_BUSY");
         }
         try {
-            var rows = db.query("""
-                SELECT username,tenant_id,role_name,password_hash FROM workbench_account
-                WHERE username=? AND enabled AND (locked_until IS NULL OR locked_until<=now())
-                """, (rs, row) -> new Account(rs.getString("username"), rs.getString("tenant_id"),
-                    rs.getString("role_name"), rs.getString("password_hash")), username);
-            Account account = rows.isEmpty() ? null : rows.get(0);
+            // 查询账号信息
+            var account = mapper.enabledAccount(username);
+            // 验证口令
             // 未知账号也计算一次摘要，所有失败响应使用同一文案。
             boolean matches = passwords.matches(password, account == null ? dummyHash : account.hash());
             if (account == null) {
                 throw denied();
             }
             if (!matches) {
-                db.update("""
-                    UPDATE workbench_account SET failures=(failures+1)%5,
-                      locked_until=CASE WHEN failures=4 THEN now()+interval '5 minutes' END
-                    WHERE username=? AND password_hash=? AND enabled AND (locked_until IS NULL OR locked_until<=now())
-                    """, username, account.hash());
+                // 更新失败次数和锁定时间
+                mapper.failed(username, account.hash());
                 throw denied();
             }
             // 验密时不占数据库行锁。签发前再次确认账号、口令和岗位仍然有效。
-            int changed = db.update("""
-                UPDATE workbench_account SET failures=0,locked_until=NULL WHERE username=? AND password_hash=?
-                AND tenant_id=? AND role_name=? AND enabled AND (locked_until IS NULL OR locked_until<=now())
-                """, username, account.hash(), account.tenant(), account.role());
+            int changed = mapper.authenticated(username, account.hash(), account.tenant(), account.role());
             if (changed != 1) {
                 throw denied();
             }
@@ -112,6 +106,5 @@ class WorkbenchAccounts {
         return new Problem(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS");
     }
 
-    private record Account(String name, String tenant, String role, String hash) {}
     record Principal(String username, String tenant, String scopes) {}
 }

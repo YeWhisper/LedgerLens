@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.research.execution.WorkQueueMapper">
+    <select id="lockNext" resultType="cn.ledgerlens.research.execution.WorkQueueMapper$Candidate" useCache="false">
+        SELECT r.id, r.tenant, r.owner_id AS owner, r.snapshot_id, r.question, r.workflow, r.status, r.attempts, s.payload
+        FROM research_run r
+        JOIN snapshot s ON s.tenant = r.tenant AND s.id = r.snapshot_id
+        WHERE (r.status = 'QUEUED' AND r.available_at &lt;= now())
+           OR (r.status = 'RUNNING' AND r.lease_until &lt;= now())
+        ORDER BY r.available_at, r.created_at, r.id LIMIT 1
+        FOR UPDATE OF r SKIP LOCKED
+    </select>
+
+    <update id="exhaust">
+        UPDATE research_run
+        SET status = 'FAILED', lease_until = NULL
+        WHERE id = #{id}
+    </update>
+
+    <update id="startAttempt">
+        UPDATE research_run
+        SET status = 'RUNNING', attempts = #{attempt}, lease_until = now() + INTERVAL '65 seconds'
+        WHERE id = #{id}
+    </update>
+
+    <update id="finish">
+        UPDATE research_run
+        SET status = #{status}, result = #{result}::jsonb, lease_until = NULL
+        WHERE id = #{id} AND status = 'RUNNING' AND attempts = #{attempt} AND lease_until > clock_timestamp()
+    </update>
+
+    <update id="retryOrFail">
+        UPDATE research_run
+        SET status = #{status}, lease_until = NULL, available_at = now() + (#{delay} * INTERVAL '1 second')
+        WHERE id = #{id} AND status = 'RUNNING' AND attempts = #{attempt} AND lease_until > clock_timestamp()
+    </update>
+</mapper>

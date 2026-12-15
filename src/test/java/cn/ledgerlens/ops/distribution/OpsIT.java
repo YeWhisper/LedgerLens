@@ -1,6 +1,9 @@
 package cn.ledgerlens.ops.distribution;
 
+import cn.ledgerlens.bootstrap.LedgerPersistence;
+import cn.ledgerlens.ops.asset.AssetMapper;
 import cn.ledgerlens.ops.asset.AssetRegistry;
+import cn.ledgerlens.ops.asset.AssetRegistryMapper;
 import cn.ledgerlens.ops.asset.AssetService;
 import cn.ledgerlens.ops.policy.GatewayRules;
 
@@ -25,7 +28,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.jdbc.datasource.*;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 import org.springframework.web.server.ResponseStatusException;
@@ -48,7 +51,7 @@ class OpsIT {
     private final String schema="ops_it_"+UUID.randomUUID().toString().replace("-","");
     private final ObjectMapper json=new ObjectMapper();
     private AnnotationConfigApplicationContext ctx;
-    private JdbcTemplate jdbc;
+    private AssetRegistryMapper registryMapper;
     private AssetService assets;
     private AssetRegistry registry;
     private String tenant;
@@ -59,13 +62,14 @@ class OpsIT {
         user=System.getenv("IT_DB_USER"); password=System.getenv("IT_DB_PASSWORD");
         var scoped=new DriverManagerDataSource(url+(url.contains("?")?"&":"?")+"currentSchema="+schema,user,password);
         Flyway.configure().dataSource(scoped).schemas(schema).load().migrate();
-        jdbc=new JdbcTemplate(scoped);
+        var session=new SqlSessionTemplate(LedgerPersistence.ledgerSqlSessionFactory(scoped));
+        registryMapper=session.getMapper(AssetRegistryMapper.class);
         ctx=new AnnotationConfigApplicationContext();
         ctx.register(Tx.class);
         ctx.registerBean("transactionManager", DataSourceTransactionManager.class, ()->new DataSourceTransactionManager(scoped));
         ctx.registerBean(ObjectMapper.class,()->json);
-        ctx.registerBean(JdbcTemplate.class,()->jdbc);
-        ctx.registerBean(AssetRegistry.class,()->new AssetRegistry(jdbc,json,false));
+        ctx.registerBean(AssetMapper.class,()->session.getMapper(AssetMapper.class));
+        ctx.registerBean(AssetRegistry.class,()->new AssetRegistry(registryMapper,json,false));
         ctx.registerBean(AssetService.class);
         ctx.refresh();
         assets=ctx.getBean(AssetService.class);registry=ctx.getBean(AssetRegistry.class);
@@ -187,7 +191,7 @@ class OpsIT {
         factory.afterPropertiesSet();factory.start();
         var redis=new StringRedisTemplate(factory);
         var delivered=new CountDownLatch(1);
-        var remote=new AssetRegistry(jdbc,json,true) {
+        var remote=new AssetRegistry(registryMapper,json,true) {
             @Override public void invalidate(Changed e) {super.invalidate(e);if(e.tenant().equals(tenant))delivered.countDown();}
         };
         var bus=new AssetBus(factory,redis,remote,json);

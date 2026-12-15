@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.research.review.WorkspaceMapper">
+    <select id="history" resultType="cn.ledgerlens.research.review.ReviewWorkspace$Entry">
+        SELECT r.id, s.payload->>'portfolio' AS portfolio, (s.payload->>'asOf')::date AS as_of,
+               r.status, r.owner_id AS owner, r.created_at
+        FROM research_run r
+        JOIN snapshot s ON (s.tenant, s.id) = (r.tenant, r.snapshot_id)
+        WHERE r.tenant = #{tenant} AND (r.owner_id = #{owner} OR #{reviewer})
+        <if test="inbox">
+            AND r.status = 'DRAFT' AND r.owner_id != #{owner}
+        </if>
+        <if test="before != null">
+            AND (r.created_at, r.id) &lt; (
+                SELECT created_at, id FROM research_run
+                WHERE id = #{before} AND tenant = #{tenant} AND (owner_id = #{owner} OR #{reviewer})
+            )
+        </if>
+        ORDER BY r.created_at DESC, r.id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="detail" resultType="cn.ledgerlens.research.review.WorkspaceMapper$DetailRow">
+        SELECT r.owner_id, r.status, r.question, r.result, r.snapshot_id, s.imported_by, s.payload
+        FROM research_run r
+        JOIN snapshot s ON (s.tenant, s.id) = (r.tenant, r.snapshot_id)
+        WHERE r.id = #{id} AND r.tenant = #{tenant} AND (r.owner_id = #{owner} OR #{reviewer})
+    </select>
+</mapper>

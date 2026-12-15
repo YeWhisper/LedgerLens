@@ -10,7 +10,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 /**
@@ -21,15 +20,15 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class AssetRegistry {
-    private final JdbcTemplate db;
+    private final AssetRegistryMapper mapper;
     private final ObjectMapper json;
     private final boolean cached;
     private final ThreadLocal<Overlay> preview = new ThreadLocal<>();
     private final Map<Key, Batch> cache = new LinkedHashMap<>(32, 0.75f, true);
 
-    public AssetRegistry(JdbcTemplate db, ObjectMapper json,
+    public AssetRegistry(AssetRegistryMapper mapper, ObjectMapper json,
         @Value("${ledger.ops.redis-enabled:false}") boolean cached) {
-        this.db = db;
+        this.mapper = mapper;
         this.json = json;
         this.cached = cached;
     }
@@ -62,6 +61,21 @@ public class AssetRegistry {
             values.put(override.name(), override.body().deepCopy());
         }
         return Collections.unmodifiableMap(values);
+    }
+
+    /** 制度取证直读发布指针和对应版本，避免缓存切换时把旧正文标记为新版本。 */
+    public List<PolicyVersion> policies(String tenant, String user, String previousRef, String currentRef) {
+        return mapper.policies(tenant, previousRef, currentRef).stream().map(row -> {
+            boolean candidate = bucket(tenant, "KNOWLEDGE", row.name(), user) < row.rollout();
+            Integer version = candidate ? row.candidate() : row.stable();
+            return new PolicyVersion(row.name(), version == null ? 0 : version,
+                parse(candidate ? row.candidateBody() : row.stableBody()));
+        })
+            .filter(v -> v.body() != null && "LOCAL".equals(v.body().path("provider").asText())).toList();
+    }
+
+    /** 实际命中的租户知识源及其不可变版本号。 */
+    public record PolicyVersion(String name, int version, JsonNode body) {
     }
 
     /** 已明确下线的同名内置资产须保持下线。草稿和未进首发灰度的用户继续使用发布前的行为。 */
@@ -127,14 +141,9 @@ public class AssetRegistry {
     }
 
     private List<Entry> query(String tenant, String kind) {
-        return db.query("""
-                SELECT a.name,s.body,c.body,a.rollout FROM ops_asset a
-                LEFT JOIN ops_version s ON (s.tenant,s.kind,s.name,s.version)=(a.tenant,a.kind,a.name,a.stable)
-                LEFT JOIN ops_version c ON (c.tenant,c.kind,c.name,c.version)=(a.tenant,a.kind,a.name,a.candidate)
-                WHERE a.tenant=? AND a.kind=? AND (a.stable IS NOT NULL OR a.candidate IS NOT NULL OR EXISTS (SELECT 1 FROM ops_release r
-                WHERE (r.tenant,r.kind,r.name)=(a.tenant,a.kind,a.name))) ORDER BY a.name
-                """, (rs, n) -> new Entry(rs.getString(1), parse(rs.getString(2)), parse(rs.getString(3)), rs.getInt(4)),
-            tenant, kind);
+        return mapper.published(tenant, kind).stream()
+            .map(row -> new Entry(row.name(), parse(row.stableBody()), parse(row.candidateBody()), row.rollout()))
+            .toList();
     }
 
     JsonNode parse(String s) {

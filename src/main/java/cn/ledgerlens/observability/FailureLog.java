@@ -1,11 +1,12 @@
 package cn.ledgerlens.observability;
 
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Set;
 import java.util.UUID;
-import org.slf4j.LoggerFactory;
-import org.slf4j.MDC;
 
 /**
  * 记录可追溯的故障。第三方异常消息可能包含令牌、SQL 参数或金融原文，仅复制类型与栈帧。
@@ -25,12 +26,14 @@ public final class FailureLog {
 
     /** 在线程复用或嵌套执行结束时恢复进入前的链路。 */
     public static Scope bind(String traceId) {
+        // 获取当前traceId   以前的id previous
         String previous = MDC.get(TRACE_ID);
         MDC.put(TRACE_ID, traceId == null ? currentId() : traceId);
         return () -> {
             if (previous == null) {
                 MDC.remove(TRACE_ID);
             } else {
+                // 可以恢复以前的id 就是把当前的id当为key 上一个id为value 塞进当前的上下文
                 MDC.put(TRACE_ID, previous);
             }
         };

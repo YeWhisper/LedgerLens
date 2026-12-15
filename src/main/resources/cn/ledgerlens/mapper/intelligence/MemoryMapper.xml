@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.intelligence.context.MemoryMapper">
+    <select id="existing" resultType="cn.ledgerlens.intelligence.context.MemoryMapper$SavedTurn">
+        SELECT request_hash AS hash, result
+        FROM intel_turn
+        WHERE tenant = #{tenant} AND subject = #{subject} AND turn_id = #{id}
+    </select>
+
+    <select id="lockAttempt" resultType="java.util.UUID" useCache="false">
+        SELECT id
+        FROM gw_run
+        WHERE id = #{id} AND tenant = #{tenant} AND owner_id = #{subject} AND resume_epoch = #{epoch}
+            AND attempt = #{attempt} AND state = 'RUNNING' AND lease_until > now()
+        FOR UPDATE
+    </select>
+
+    <insert id="insertTurn">
+        INSERT INTO intel_turn (tenant, subject, session_id, turn_id, agent, request_hash, question, result)
+        VALUES (#{tenant}, #{subject}, #{session}, #{id}, #{agent}, #{hash}, #{question}, #{result}::jsonb)
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <select id="revision" resultType="long">
+        SELECT coalesce(max(seq), 0)
+        FROM intel_turn
+        WHERE tenant = #{tenant} AND subject = #{subject} AND session_id = #{session}
+    </select>
+
+    <select id="recent" resultType="cn.ledgerlens.intelligence.context.MemoryMapper$RecentTurn">
+        SELECT seq, question, result
+        FROM intel_turn
+        WHERE tenant = #{tenant} AND subject = #{subject} AND session_id = #{session}
+            AND created_at > now() - INTERVAL '30 days'
+        ORDER BY seq DESC LIMIT 8
+    </select>
+
+    <select id="summary" resultType="java.lang.String">
+        SELECT value
+        FROM intel_summary
+        WHERE tenant = #{tenant} AND subject = #{subject} AND session_id = #{session}
+    </select>
+
+    <select id="profile" resultType="cn.ledgerlens.intelligence.context.MemoryMapper$FieldRow">
+        SELECT field_name AS field, value
+        FROM intel_profile
+        WHERE tenant = #{tenant} AND subject = #{subject}
+    </select>
+
+    <select id="recall" resultType="cn.ledgerlens.intelligence.context.MemoryMapper$FactRow">
+        SELECT fact, importance, extract(epoch FROM now()-created_at)/86400 AS age_days
+        FROM intel_memory
+        WHERE tenant = #{tenant} AND subject = #{subject}
+        ORDER BY created_at DESC LIMIT 160
+    </select>
+
+    <select id="nearest" resultType="java.lang.String">
+        SELECT fact
+        FROM intel_memory
+        WHERE tenant = #{tenant} AND subject = #{subject} AND embedding IS NOT NULL
+            AND (embedding &lt;=> #{vector}::vector) &lt; 0.65
+        ORDER BY embedding &lt;=> #{vector}::vector LIMIT 4
+    </select>
+
+    <select id="claim" resultType="cn.ledgerlens.intelligence.context.MemoryMapper$Enrichment" affectData="true" flushCache="true" useCache="false">
+        WITH pick AS (
+            SELECT tenant, subject, turn_id FROM intel_turn
+            WHERE enrich_status IN ('PENDING', 'WORKING') AND available_at &lt;= now()
+            ORDER BY seq LIMIT 1 FOR UPDATE SKIP LOCKED
+        )
+        UPDATE intel_turn t
+        SET enrich_status = 'WORKING', attempts = t.attempts + 1, available_at = now() + INTERVAL '120 seconds'
+        FROM pick p
+        WHERE (t.tenant, t.subject, t.turn_id) = (p.tenant, p.subject, p.turn_id)
+        RETURNING t.tenant, t.subject, t.turn_id, t.session_id, t.seq, t.question, t.result, t.attempts
+    </select>
+
+    <update id="retry">
+        UPDATE intel_turn
+        SET enrich_status = #{status}, available_at = now() + INTERVAL '10 seconds'
+        WHERE tenant = #{tenant} AND subject = #{subject} AND turn_id = #{id} AND attempts = #{attempt}
+    </update>
+
+    <select id="history" resultType="cn.ledgerlens.intelligence.context.MemoryMapper$HistoryRow">
+        SELECT question, result->>'text' AS answer
+        FROM intel_turn
+        WHERE tenant = #{tenant} AND subject = #{subject} AND session_id = #{session} AND seq &lt;= #{seq}
+        ORDER BY seq DESC OFFSET 3 LIMIT 12
+    </select>
+
+    <update id="complete">
+        UPDATE intel_turn
+        SET enrich_status = 'DONE'
+        WHERE tenant = #{tenant} AND subject = #{subject} AND turn_id = #{id} AND enrich_status = 'WORKING'
+            AND attempts = #{attempt}
+    </update>
+
+    <insert id="saveFact">
+        INSERT INTO intel_memory (tenant, subject, turn_id, fact, importance)
+        VALUES (#{tenant}, #{subject}, #{id}, #{fact}, #{importance})
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <update id="saveVector">
+        UPDATE intel_memory
+        SET embedding = #{vector}::vector
+        WHERE tenant = #{tenant} AND subject = #{subject} AND turn_id = #{id}
+    </update>
+
+    <insert id="updateProfile">
+        INSERT INTO intel_profile (tenant, subject, field_name, value, source_seq)
+        VALUES (#{tenant}, #{subject}, #{field}, #{value}, #{seq})
+        ON CONFLICT (tenant, subject, field_name)
+        DO UPDATE SET value = excluded.value, source_seq = excluded.source_seq
+        WHERE intel_profile.source_seq &lt; excluded.source_seq
+    </insert>
+
+    <insert id="updateSummary">
+        INSERT INTO intel_summary (tenant, subject, session_id, value, source_seq)
+        VALUES (#{tenant}, #{subject}, #{session}, #{summary}, #{seq})
+        ON CONFLICT (tenant, subject, session_id)
+        DO UPDATE SET value = excluded.value, source_seq = excluded.source_seq
+        WHERE intel_summary.source_seq &lt; excluded.source_seq
+    </insert>
+</mapper>

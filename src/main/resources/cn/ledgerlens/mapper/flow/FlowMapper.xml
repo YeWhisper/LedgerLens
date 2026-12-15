@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.flow.FlowMapper">
+    <insert id="createInstance">
+        INSERT INTO flow_instance (id, tenant, owner_id, question, plan, status)
+        VALUES (#{id}, #{tenant}, #{owner}, #{question}, #{plan}::jsonb, 'READY')
+        ON CONFLICT (id) DO NOTHING
+    </insert>
+
+    <select id="lockInstance" resultType="cn.ledgerlens.flow.FlowMapper$Instance" useCache="false">
+        SELECT question, plan, status, result, COALESCE(lease_until > clock_timestamp(), FALSE) AS live
+        FROM flow_instance
+        WHERE id = #{id} AND tenant = #{tenant} AND owner_id = #{owner}
+        FOR UPDATE
+    </select>
+
+    <update id="acquire">
+        UPDATE flow_instance
+        SET token = #{token}, lease_until = clock_timestamp() + INTERVAL '45 seconds', status = 'RUNNING'
+        WHERE id = #{id}
+    </update>
+
+    <update id="heartbeat">
+        UPDATE flow_instance
+        SET lease_until = clock_timestamp() + INTERVAL '45 seconds'
+        WHERE id = #{id} AND token = #{token} AND status = 'RUNNING' AND lease_until > clock_timestamp()
+    </update>
+
+    <select id="lockLease" resultType="cn.ledgerlens.flow.FlowMapper$LeaseRow" useCache="false">
+        SELECT status, token, COALESCE(lease_until > clock_timestamp(), FALSE) AS live
+        FROM flow_instance
+        WHERE id = #{id}
+        FOR UPDATE
+    </select>
+
+    <insert id="startStep">
+        INSERT INTO flow_step (run_id, name, ordinal, status)
+        VALUES (#{id}, #{step}, #{ordinal}, 'IN_PROGRESS')
+        ON CONFLICT (run_id, name)
+        DO UPDATE SET status = 'IN_PROGRESS'
+        WHERE flow_step.status IN ('TODO', 'FAILED')
+    </insert>
+
+    <insert id="createCheckpoint">
+        INSERT INTO flow_checkpoint (run_id, step, node, agent, status)
+        VALUES (#{id}, #{step}, #{node}, #{agent}, 'TODO')
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <select id="cachedReply" resultType="java.lang.String">
+        SELECT reply::text
+        FROM flow_checkpoint
+        WHERE run_id = #{id} AND step = #{step} AND node = #{node}
+    </select>
+
+    <update id="beginNode">
+        UPDATE flow_checkpoint
+        SET status = 'IN_PROGRESS', attempts = attempts + 1, todo_ordinal = COALESCE(todo_ordinal,
+            (SELECT ordinal FROM flow_todo WHERE run_id = #{id} AND status = 'IN_PROGRESS'))
+        WHERE run_id = #{id} AND step = #{step} AND node = #{node}
+    </update>
+
+    <update id="completeNode">
+        UPDATE flow_checkpoint
+        SET status = 'DONE', reply = #{reply}::jsonb
+        WHERE run_id = #{id} AND step = #{step} AND node = #{node}
+    </update>
+
+    <update id="completeStep">
+        UPDATE flow_step
+        SET status = 'DONE'
+        WHERE run_id = #{id} AND name = #{step} AND status = 'IN_PROGRESS'
+    </update>
+
+    <update id="succeed">
+        UPDATE flow_instance
+        SET status = 'SUCCEEDED', token = NULL, lease_until = NULL, result = #{result}::jsonb
+        WHERE id = #{id}
+    </update>
+
+    <update id="releaseForRetry">
+        UPDATE flow_instance
+        SET status = 'RETRYABLE', token = NULL, lease_until = NULL
+        WHERE id = #{id}
+    </update>
+
+    <update id="failSteps">
+        UPDATE flow_step
+        SET status = 'FAILED'
+        WHERE run_id = #{id} AND status = 'IN_PROGRESS'
+    </update>
+
+    <update id="failNodes">
+        UPDATE flow_checkpoint
+        SET status = 'FAILED'
+        WHERE run_id = #{id} AND status = 'IN_PROGRESS'
+    </update>
+
+    <select id="events" resultType="java.util.LinkedHashMap">
+        SELECT seq, kind, node, detail, at
+        FROM flow_event
+        WHERE run_id = #{id} AND seq > #{after}
+        ORDER BY seq LIMIT 200
+    </select>
+
+    <select id="steps" resultType="java.util.LinkedHashMap">
+        SELECT name, ordinal, status
+        FROM flow_step
+        WHERE run_id = #{id}
+        ORDER BY ordinal
+    </select>
+
+    <select id="checkpoints" resultType="java.util.LinkedHashMap">
+        SELECT step, node, agent, status, attempts, todo_ordinal
+        FROM flow_checkpoint
+        WHERE run_id = #{id}
+        ORDER BY step, node
+    </select>
+
+    <select id="visibleInstance" resultType="java.util.LinkedHashMap">
+        SELECT id, status
+        FROM flow_instance
+        WHERE id = #{id} AND tenant = #{tenant} AND owner_id = #{owner}
+    </select>
+
+    <select id="lockControl" resultType="cn.ledgerlens.flow.FlowMapper$ControlRow" useCache="false">
+        SELECT question, status
+        FROM flow_instance
+        WHERE id = #{id} AND tenant = #{tenant} AND owner_id = #{owner}
+        FOR UPDATE
+    </select>
+
+    <update id="changeStatus">
+        UPDATE flow_instance
+        SET status = #{status}, token = NULL, lease_until = NULL
+        WHERE id = #{id}
+    </update>
+
+    <update id="changeChildren">
+        UPDATE flow_instance
+        SET status = #{status}, token = NULL, lease_until = NULL
+        WHERE id IN (SELECT child_id FROM gw_mount WHERE run_id = #{id}) AND status IN (#{fromStatus}, #{alternateStatus})
+    </update>
+
+    <select id="todos" resultType="java.util.LinkedHashMap">
+        SELECT ordinal, title, status
+        FROM flow_todo
+        WHERE run_id = #{id}
+        ORDER BY ordinal
+    </select>
+
+    <insert id="addTodo">
+        INSERT INTO flow_todo (run_id, ordinal, title, status)
+        VALUES (#{id}, #{ordinal}, #{title}, 'TODO')
+    </insert>
+
+    <update id="finishTodo">
+        UPDATE flow_todo
+        SET status = #{next}
+        WHERE run_id = #{id} AND ordinal = #{ordinal} AND status = 'IN_PROGRESS'
+    </update>
+
+    <update id="startNextTodo">
+        UPDATE flow_todo
+        SET status = 'IN_PROGRESS'
+        WHERE run_id = #{id}
+          AND ordinal = (SELECT min(ordinal) FROM flow_todo WHERE run_id = #{id} AND status = 'TODO')
+          AND NOT EXISTS (SELECT 1 FROM flow_todo WHERE run_id = #{id} AND status = 'IN_PROGRESS')
+    </update>
+
+    <update id="bindTodo">
+        UPDATE flow_checkpoint
+        SET todo_ordinal = (SELECT ordinal FROM flow_todo WHERE run_id = #{id} AND status = 'IN_PROGRESS')
+        WHERE run_id = #{id} AND step = #{step} AND node = #{node} AND todo_ordinal IS NULL
+    </update>
+
+    <insert id="appendEvent">
+        INSERT INTO flow_event (run_id, kind, node, detail)
+        VALUES (#{id}, #{kind}, #{node}, #{detail})
+    </insert>
+</mapper>

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.documents.ArchiveMapper">
+    <insert id="enqueue">
+        INSERT INTO document_archive (document_id, bytes, state)
+        VALUES (#{id}, #{bytes}, 'PENDING')
+    </insert>
+
+    <select id="claim" resultType="cn.ledgerlens.documents.ArchiveMapper$Copy" affectData="true" flushCache="true" useCache="false">
+        WITH next AS (
+            SELECT document_id FROM document_archive
+            WHERE state != 'STORED' AND available_at &lt;= now()
+            ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED
+        )
+        UPDATE document_archive a
+        SET state = 'UPLOADING', attempt = attempt + 1, available_at = now() + INTERVAL '45 seconds'
+        FROM next
+        WHERE a.document_id = next.document_id
+        RETURNING a.document_id AS id, a.bytes, a.attempt
+    </select>
+
+    <update id="stored">
+        UPDATE document_archive
+        SET state = 'STORED', bytes = NULL
+        WHERE document_id = #{id} AND attempt = #{attempt} AND state = 'UPLOADING'
+    </update>
+
+    <update id="retry">
+        UPDATE document_archive
+        SET state = 'PENDING', available_at = now() + (#{delay} * INTERVAL '1 second')
+        WHERE document_id = #{id} AND attempt = #{attempt}
+    </update>
+
+    <select id="find" resultType="cn.ledgerlens.documents.ArchiveMapper$ArchiveRow">
+        SELECT a.state, d.digest
+        FROM document_archive a
+        JOIN gw_document d ON d.id = a.document_id
+        WHERE d.id = #{id} AND d.tenant = #{tenant} AND d.owner_id = #{owner}
+    </select>
+</mapper>

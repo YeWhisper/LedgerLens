@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.research.review.ResearchRunMapper">
+    <select id="lockTenant" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM pg_advisory_xact_lock(hashtextextended(#{tenant}, 17))
+    </select>
+
+    <select id="snapshotId" resultType="java.util.UUID">
+        SELECT id
+        FROM snapshot
+        WHERE tenant = #{tenant} AND id = #{id}
+    </select>
+
+    <select id="evidence" resultType="cn.ledgerlens.research.review.ResearchRunMapper$SnapshotRow">
+        SELECT imported_by, created_at, payload
+        FROM snapshot
+        WHERE tenant = #{tenant} AND id = #{id}
+    </select>
+
+    <select id="pending" resultType="cn.ledgerlens.research.review.RunStore$Pending">
+        SELECT id, owner_id AS owner, created_at
+        FROM research_run
+        WHERE tenant = #{tenant} AND status = 'DRAFT' AND owner_id != #{owner}
+        <if test="after != null">
+            AND (created_at, id) > (
+                SELECT created_at, id FROM research_run WHERE tenant = #{tenant} AND id = #{after}
+            )
+        </if>
+        ORDER BY created_at, id
+        LIMIT #{limit}
+    </select>
+
+    <select id="events" resultType="cn.ledgerlens.research.review.RunStore$Event">
+        SELECT e.seq, e.at, e.kind, e.actor, e.detail
+        FROM research_run r
+        JOIN run_event e ON e.run_id = r.id
+        WHERE r.id = #{id} AND r.tenant = #{tenant} AND (r.owner_id = #{owner} OR #{reviewer})
+        ORDER BY e.seq
+    </select>
+
+    <insert id="appendEvent">
+        INSERT INTO run_event (run_id, kind, actor, detail)
+        VALUES (#{run}, #{kind}, #{actor}, #{detail})
+    </insert>
+</mapper>

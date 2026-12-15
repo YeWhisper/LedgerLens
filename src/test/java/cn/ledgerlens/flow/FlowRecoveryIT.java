@@ -2,7 +2,9 @@ package cn.ledgerlens.flow;
 
 import static cn.ledgerlens.flow.FlowTypes.*;
 import static org.assertj.core.api.Assertions.*;
+import cn.ledgerlens.bootstrap.LedgerPersistence;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.mybatis.spring.SqlSessionTemplate;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -23,11 +25,12 @@ class FlowRecoveryIT {
     static final String SCHEMA="flow_it_"+UUID.randomUUID().toString().replace("-","");
     static JdbcTemplate admin;
     static JdbcTemplate db;
+    static FlowMapper mapper;
     FlowStore store;
     FlowEngine engine;
     final Context ctx=new Context(UUID.randomUUID(),"tenant-a","analyst","核对风险");
     final List<Signal> signals=Collections.synchronizedList(new ArrayList<>());
-    @BeforeAll static void prepare() {
+    @BeforeAll static void prepare() throws Exception {
         String url=Objects.requireNonNull(System.getenv("IT_DB_URL"),"设置 IT_DB_URL");
         String user=Objects.requireNonNull(System.getenv("IT_DB_USER"),"设置 IT_DB_USER");
         String password=Objects.requireNonNull(System.getenv("IT_DB_PASSWORD"),"设置 IT_DB_PASSWORD");
@@ -35,11 +38,12 @@ class FlowRecoveryIT {
         var ds=new DriverManagerDataSource(url+(url.contains("?")?"&":"?")+"currentSchema="+SCHEMA,user,password);
         Flyway.configure().dataSource(ds).schemas(SCHEMA).load().migrate();
         db=new JdbcTemplate(ds);
+        mapper=new SqlSessionTemplate(LedgerPersistence.ledgerSqlSessionFactory(ds)).getMapper(FlowMapper.class);
     }
     @AfterAll static void clean(){if(admin!=null) admin.execute("DROP SCHEMA IF EXISTS "+SCHEMA+" CASCADE");}
     @BeforeEach void setup(){
         var tx=new TransactionTemplate(new DataSourceTransactionManager(db.getDataSource()));
-        store=new FlowStore(db,new ObjectMapper(),tx,event->{if(event instanceof Signal s)signals.add(s);});
+        store=new FlowStore(mapper,new ObjectMapper(),tx,event->{if(event instanceof Signal s)signals.add(s);});
         engine=new FlowEngine(store,List.of(),List.of());
     }
     @AfterEach void close(){engine.close();}

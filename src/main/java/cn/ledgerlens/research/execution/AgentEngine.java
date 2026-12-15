@@ -1,26 +1,22 @@
 package cn.ledgerlens.research.execution;
 
+import cn.ledgerlens.research.Domain.*;
 import cn.ledgerlens.runtime.FinancialHarness;
 import cn.ledgerlens.runtime.ModelCallLimiter;
-import cn.ledgerlens.research.Domain.Overview;
-import cn.ledgerlens.research.Domain.Report;
-import cn.ledgerlens.research.Domain.Risk;
-import cn.ledgerlens.research.Domain.Snapshot;
-import cn.ledgerlens.research.Domain.Workflow;
-
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.core.tool.ToolkitConfig;
 import io.agentscope.harness.agent.HarnessAgent;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
 import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Service;
 
 /**
  * 对已绑定的估值快照执行检查。模型选择工具，Java 工具计算金额，Worker 负责归档。
@@ -46,6 +42,7 @@ public class AgentEngine {
     }
 
     public Output execute(WorkQueue.Job job) {
+        // 执行任务
         var output = runWithHarness(job);
         // 工作台承诺同时检查市值和集中度。模型少调一个工具时由队列重试，避免将半份报告送审。
         if ((job.workflow() == Workflow.HOLDINGS_REVIEW || job.workflow() == Workflow.REVIEW_PACKET)
@@ -55,6 +52,11 @@ public class AgentEngine {
         return output;
     }
 
+    /**
+     * 使用harness运行任务。
+     * @param job
+     * @return
+     */
     private Output runWithHarness(WorkQueue.Job job) {
         // 每次尝试独享工具实例。租户、快照和限额在提交阶段已绑定，模型没有改写它们的参数。
         var skills = new PortfolioSkills(job.snapshot());

@@ -1,6 +1,8 @@
 package cn.ledgerlens.ops.asset;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
@@ -112,6 +114,9 @@ final class AssetRules {
             }
             case "KNOWLEDGE" -> {
                 oneOf(value, "provider", "LOCAL", "BAILIAN", "DIANJIN", "CUSTOM");
+                if (value.has("policyRef")) {
+                    validatePolicy(value);
+                }
                 if ("LOCAL".equals(value.get("provider").asText())) {
                     array(value, "documents", true);
                 } else {
@@ -119,6 +124,39 @@ final class AssetRules {
                 }
             }
             default -> throw new IllegalArgumentException(type);
+        }
+    }
+
+    private static void validatePolicy(JsonNode value) {
+        oneOf(value, "provider", "LOCAL");
+        nonBlank(value, "policyRef");
+        require(value.get("policyRef").textValue().length() <= 80, "INVALID_POLICY_REF");
+        strings(value, "requiredScopes");
+        LocalDate start = policyDate(value, "effectiveFrom");
+        if (value.has("effectiveUntil")) {
+            require(!policyDate(value, "effectiveUntil").isBefore(start), "INVALID_POLICY_PERIOD");
+        }
+        array(value, "documents", true);
+        require(!value.path("documents").isEmpty(), "EMPTY_POLICY");
+        var sources = new HashSet<String>();
+        for (var doc : value.path("documents")) {
+            nonBlank(doc, "source");
+            nonBlank(doc, "title");
+            nonBlank(doc, "text");
+            strings(doc, "tags");
+            require(doc.get("source").textValue().length() <= 120 && doc.get("title").textValue().length() <= 120
+                && doc.get("text").textValue().length() <= 1800, "POLICY_CLAUSE_TOO_LONG");
+            require(sources.add(doc.get("source").textValue()), "DUPLICATE_POLICY_CLAUSE");
+        }
+    }
+
+    private static LocalDate policyDate(JsonNode value, String field) {
+        String text = value.path(field).asText("");
+        require(text.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"), "INVALID_POLICY_PERIOD");
+        try {
+            return LocalDate.parse(text);
+        } catch (DateTimeParseException ex) {
+            throw new ResponseStatusException(BAD_REQUEST, "INVALID_POLICY_PERIOD", ex);
         }
     }
 

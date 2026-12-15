@@ -2,7 +2,10 @@ package cn.ledgerlens.gateway;
 
 import cn.ledgerlens.gateway.execution.PlatformInput;
 import cn.ledgerlens.gateway.execution.PlatformStore;
+import cn.ledgerlens.intelligence.context.PolicyResearch;
+import cn.ledgerlens.research.HoldingChanges.Focus;
 import cn.ledgerlens.security.Identity;
+import cn.ledgerlens.shared.InputPrivacy;
 import cn.ledgerlens.shared.Problem;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -48,12 +51,26 @@ import static cn.ledgerlens.gateway.execution.PlatformInput.Request;
 @RequestMapping("/v2")
 public class GatewayController {
     private final PlatformStore store;
+    private final PolicyResearch research;
     private final ObjectMapper json;
     private final Semaphore clients = new Semaphore(96);
 
-    GatewayController(PlatformStore store, ObjectMapper json) {
+    GatewayController(PlatformStore store, ObjectMapper json, PolicyResearch research) {
         this.store = store;
         this.json = json;
+        this.research = research;
+    }
+
+    /** 预览请求只接受报告定位信息和检索问题，不触发外部推理或创建对话。 */
+    record Preview(Focus focus, String question) {
+    }
+
+    @PostMapping("/runs/research-preview")
+    PolicyResearch.Investigation preview(JwtAuthenticationToken auth, @RequestBody Preview body) {
+        if (body.focus() == null || body.question() == null || body.question().length() > 3000) {
+            throw Problem.bad("INVALID_RESEARCH_FOCUS");
+        }
+        return research.investigate(Identity.from(auth), body.focus(), InputPrivacy.redact(body.question(), 3000), null);
     }
 
     @PostMapping("/runs")
@@ -141,8 +158,14 @@ public class GatewayController {
     }
 
     @GetMapping(value = "/runs/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public Flux<ServerSentEvent<JsonNode>> events(JwtAuthenticationToken auth, @PathVariable UUID id,
+    ResponseEntity<Flux<ServerSentEvent<JsonNode>>> subscribe(JwtAuthenticationToken auth, @PathVariable UUID id,
         @RequestHeader(value = "Last-Event-ID", defaultValue = "0") long after) {
+        return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM)
+            .header("Cache-Control", "no-store, no-transform").header("X-Accel-Buffering", "no")
+            .body(events(auth, id, after));
+    }
+
+    public Flux<ServerSentEvent<JsonNode>> events(JwtAuthenticationToken auth, UUID id, long after) {
         if (after < 0) {
             throw Problem.bad("INVALID_CURSOR");
         }

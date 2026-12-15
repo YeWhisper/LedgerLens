@@ -1,7 +1,9 @@
 package cn.ledgerlens.gateway.execution;
 
+import cn.ledgerlens.research.HoldingChanges.Focus;
 import cn.ledgerlens.shared.Problem;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Set;
@@ -59,13 +61,25 @@ public final class PlatformInput {
      * 归一化后的助手请求，包含会话、问题和本次允许使用的文档与工作流。
      */
     public record Request(UUID threadId, UUID runId, String question, String workflow, String agent, List<UUID> documents,
-                   List<Widget> controls, JsonNode intentOverride, UUID snapshotId) {
+                   List<Widget> controls, JsonNode intentOverride, UUID snapshotId,
+                   @JsonInclude(JsonInclude.Include.NON_NULL) Focus focus) {
+        public Request(UUID threadId, UUID runId, String question, String workflow, String agent, List<UUID> documents,
+            List<Widget> controls, JsonNode intentOverride, UUID snapshotId) {
+            this(threadId, runId, question, workflow, agent, documents, controls, intentOverride, snapshotId, null);
+        }
+
         public Request {
             if (question == null || question.isBlank() || question.length() > 3000) {
                 throw Problem.bad("INVALID_QUESTION");
             }
             if (agent != null && !validKey(agent) || workflow != null && !validKey(workflow)) {
                 throw Problem.bad("INVALID_ASSET_KEY");
+            }
+            if (focus != null && threadId != null) {
+                throw Problem.bad("NEW_RESEARCH_THREAD_REQUIRED");
+            }
+            if (agent == null && focus != null) {
+                agent = "assistant";
             }
             if (agent == null) {
                 agent = question.contains("任务清单") || question.contains("待办清单") ? "todo" : "assistant";

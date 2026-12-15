@@ -1,5 +1,9 @@
 package cn.ledgerlens.security.login;
 
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Component;
+
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -9,9 +13,6 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.function.Supplier;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.annotation.Profile;
-import org.springframework.stereotype.Component;
 
 /** 保存本机签名私钥和初始口令。多个进程共用目录时，只有第一个会创建文件。 */
 @Component
@@ -34,13 +35,16 @@ class AccountFiles {
                 if (Files.exists(file)) {
                     return Files.readAllBytes(file);
                 }
+                // 随机生成文件 .init-23133.tmp
                 Path draft = Files.createTempFile(directory, ".init-", ".tmp", permissions("rw-------"));
                 try {
+                    // 随机生成初始口令
                     byte[] value = generate.get();
                     Files.write(draft, value);
                     Files.move(draft, file, StandardCopyOption.ATOMIC_MOVE);
                     return value;
                 } finally {
+                    // 说明已经有了不用移动删除原来那个
                     Files.deleteIfExists(draft);
                 }
             }

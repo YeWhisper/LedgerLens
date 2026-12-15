@@ -2,6 +2,7 @@ target/
 .idea/
 *.iml
 .env
+/本地登录账号.txt
 /config/deepseek/application.yaml
 .demo/
 *.log

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.bootstrap.SchemaMapper">
+    <select id="check" resultType="java.lang.Integer">
+        SELECT r.workflow, s.payload, e.kind, g.mounted_plan, g.investigation, st.version, h.status, m.child_id,
+            ws.updated_at, a.attempt
+        FROM research_run r, snapshot s, run_event e, gw_run g, agent_state st, hitl_request h, gw_mount m,
+            sandbox_session ws, document_archive a LIMIT 0
+    </select>
+</mapper>

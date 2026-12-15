@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.ops.asset.AssetMapper">
+    <select id="assets" resultType="cn.ledgerlens.ops.asset.AssetService$Asset">
+        SELECT kind AS type, name AS key, source, revision, latest, stable, candidate, rollout
+        FROM ops_asset
+        WHERE tenant = #{tenant}
+        ORDER BY kind, name
+    </select>
+
+    <select id="findAsset" resultType="cn.ledgerlens.ops.asset.AssetService$Asset" useCache="false">
+        SELECT kind AS type, name AS key, source, revision, latest, stable, candidate, rollout
+        FROM ops_asset
+        WHERE tenant = #{tenant} AND kind = #{kind} AND name = #{name}
+        <if test="lock">FOR UPDATE</if>
+    </select>
+
+    <select id="versions" resultType="cn.ledgerlens.ops.asset.AssetMapper$VersionRow">
+        SELECT version, body, author, created
+        FROM ops_version
+        WHERE tenant = #{tenant} AND kind = #{kind} AND name = #{name}
+        ORDER BY version DESC LIMIT 100
+    </select>
+
+    <select id="releases" resultType="cn.ledgerlens.ops.asset.AssetService$Release">
+        SELECT revision, action, version, percent, actor, reason, created
+        FROM ops_release
+        WHERE tenant = #{tenant} AND kind = #{kind} AND name = #{name}
+        ORDER BY revision DESC LIMIT 100
+    </select>
+
+    <select id="version" resultType="java.lang.String">
+        SELECT body
+        FROM ops_version
+        WHERE tenant = #{tenant} AND kind = #{kind} AND name = #{name} AND version = #{version}
+    </select>
+
+    <insert id="ensureAsset">
+        INSERT INTO ops_asset (tenant, kind, name, source)
+        VALUES (#{tenant}, #{kind}, #{name}, #{source})
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <insert id="saveVersion">
+        INSERT INTO ops_version (tenant, kind, name, version, body, author)
+        VALUES (#{tenant}, #{kind}, #{name}, #{version}, #{body}::jsonb, #{author})
+    </insert>
+
+    <update id="advanceRevision">
+        UPDATE ops_asset
+        SET latest = #{latest}, revision = revision + 1
+        WHERE tenant = #{tenant} AND kind = #{kind} AND name = #{name}
+    </update>
+
+    <select id="fullyReleased" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM ops_release WHERE tenant = #{tenant} AND kind = #{kind} AND name = #{name} AND version = #{version}
+            AND percent = 100)
+    </select>
+
+    <update id="publish">
+        UPDATE ops_asset
+        SET stable = #{stable}, candidate = #{candidate}, rollout = #{percent}, revision = revision + 1
+        WHERE tenant = #{tenant} AND kind = #{kind} AND name = #{name}
+    </update>
+
+    <insert id="recordRelease">
+        INSERT INTO ops_release (tenant, kind, name, revision, action, version, percent, actor, reason)
+        VALUES (#{tenant}, #{kind}, #{name}, #{revision}, #{action}, #{version}, #{percent}, #{actor}, #{reason})
+    </insert>
+
+    <select id="stableSkills" resultType="cn.ledgerlens.ops.asset.AssetMapper$SkillRow">
+        SELECT a.name, v.body
+        FROM ops_asset a
+        JOIN ops_version v ON (v.tenant, v.kind, v.name, v.version) = (a.tenant, a.kind, a.name, a.stable)
+        WHERE a.tenant = #{tenant} AND a.kind = 'SKILL'
+        ORDER BY a.name
+    </select>
+
+    <select id="lockHub" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM pg_advisory_xact_lock(hashtextextended(#{tenant}, 71))
+    </select>
+</mapper>

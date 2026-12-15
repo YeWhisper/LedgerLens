@@ -12,56 +12,223 @@ import org.apache.ibatis.annotations.Param;
 /** 助手任务入队、租约、会话证据与 SSE 事件。 */
 @Mapper
 public interface GatewayMapper extends BaseMapper<GatewayRun> {
+    /**
+     * 按创建时间读取用户会话中最近一次任务的调查证据。
+     *
+     * @param thread 助手会话编号
+     * @param tenant 租户标识
+     * @param owner 会话所属用户标识
+     * @return 最新任务的调查证据，没有任务或该任务没有证据时返回 {@code null}
+     */
     String latestEvidence(@Param("thread") UUID thread, @Param("tenant") String tenant, @Param("owner") String owner);
 
+    /**
+     * 获取租户级事务锁，串行处理网关任务的配额检查和入队。
+     *
+     * @param tenant 租户标识
+     */
     void lockTenant(@Param("tenant") String tenant);
 
+    /**
+     * 创建助手会话，保留已有会话的归属和标题。
+     *
+     * @param id 助手会话编号
+     * @param tenant 租户标识
+     * @param owner 会话所属用户标识
+     * @param title 会话标题
+     * @return 新增行数，会话已存在时为零
+     */
     int ensureThread(@Param("id") UUID id, @Param("tenant") String tenant, @Param("owner") String owner,
         @Param("title") String title);
 
+    /**
+     * 将请求、权限、执行计划和调查证据一并写入网关队列。
+     *
+     * @param task 待入队的任务及其执行上下文
+     * @return 新增行数，发生唯一键冲突时为零
+     */
     int enqueue(@Param("task") Submission task);
 
+    /**
+     * 登记网关任务与挂载子流程的关联。
+     *
+     * @param child 子流程编号
+     * @param run 父级网关任务编号
+     * @return 新增行数，发生唯一键冲突时为零
+     */
     int linkChild(@Param("child") UUID child, @Param("run") UUID run);
 
+    /**
+     * 查询本人任务状态，有调查证据时同时校验前后两期所需权限。
+     *
+     * @param id 网关任务编号
+     * @param tenant 租户标识
+     * @param owner 任务提交人标识
+     * @param scopes 当前用户的权限范围 JSON 数组
+     * @return 会话编号、任务状态和结果，任务不存在或不可见时为空
+     */
     Optional<RunState> state(@Param("id") UUID id, @Param("tenant") String tenant, @Param("owner") String owner,
         @Param("scopes") String scopes);
 
+    /**
+     * 按创建时间倒序查询用户在指定会话中的任务历史。
+     *
+     * @param thread 助手会话编号
+     * @param tenant 租户标识
+     * @param owner 会话所属用户标识
+     * @return 包含问答、任务状态和调查证据的历史记录，最多 100 条
+     */
     List<Map<String, Object>> history(@Param("thread") UUID thread, @Param("tenant") String tenant,
         @Param("owner") String owner);
 
+    /**
+     * 查询指定会话中最近完成且带有调查证据的任务。
+     *
+     * @param thread 助手会话编号
+     * @param tenant 租户标识
+     * @param owner 会话所属用户标识
+     * @return 按创建时间倒序排列的问答片段，最多 6 条
+     */
     List<Map<String, Object>> recentResearch(@Param("thread") UUID thread, @Param("tenant") String tenant,
         @Param("owner") String owner);
 
+    /**
+     * 按创建时间倒序列出用户的助手会话。
+     *
+     * @param tenant 租户标识
+     * @param owner 会话所属用户标识
+     * @return 包含编号、标题和创建时间的会话列表，最多 100 个
+     */
     List<Map<String, Object>> threads(@Param("tenant") String tenant, @Param("owner") String owner);
 
+    /**
+     * 跳过已锁定的任务，锁定一条可出队或运行租约已到期的网关任务。
+     *
+     * @return 待执行的任务及其上下文，无可用任务时返回 {@code null}
+     */
     GatewayRun lockNext();
 
+    /**
+     * 将网关任务置为运行中，记录尝试序号并签发租约。
+     *
+     * @param attempt 本次执行的尝试序号
+     * @param id 网关任务编号
+     * @return 更新的任务行数
+     */
     int startAttempt(@Param("attempt") int attempt, @Param("id") UUID id);
 
+    /**
+     * 仅当运行中的任务仍处于本次尝试和恢复轮次且租约有效时续租。
+     *
+     * @param id 网关任务编号
+     * @param attempt 本次执行的尝试序号
+     * @param epoch 任务恢复轮次
+     * @return 更新行数，为零表示续租失败
+     */
     int renew(@Param("id") UUID id, @Param("attempt") int attempt, @Param("epoch") int epoch);
 
+    /**
+     * 检查网关任务对应的流程是否已就绪。
+     *
+     * @param id 网关任务编号
+     * @return 对应流程存在且状态为 READY 时为真
+     */
     boolean ready(@Param("id") UUID id);
 
+    /**
+     * 清除租约并重置尝试次数，使任务立即重新入队。
+     *
+     * @param id 网关任务编号
+     * @return 更新的任务行数
+     */
     int requeue(@Param("id") UUID id);
 
+    /**
+     * 写入网关任务状态和执行结果并释放租约。
+     *
+     * @param state 本次执行结束后的状态
+     * @param result 任务返回的结果文本
+     * @param id 网关任务编号
+     * @return 更新的任务行数
+     */
     int finish(@Param("state") String state, @Param("result") String result, @Param("id") UUID id);
 
+    /**
+     * 清除当前租约，将任务放回队列并延迟三秒重试。
+     *
+     * @param id 网关任务编号
+     * @return 更新的任务行数
+     */
     int retry(@Param("id") UUID id);
 
+    /**
+     * 将网关任务标记为失败并清除租约。
+     *
+     * @param id 网关任务编号
+     * @return 更新的任务行数
+     */
     int fail(@Param("id") UUID id);
 
+    /**
+     * 按尝试序号和恢复轮次锁定仍在运行且租约有效的任务。
+     *
+     * @param id 网关任务编号
+     * @param attempt 本次执行的尝试序号
+     * @param epoch 任务恢复轮次
+     * @return 已锁定的任务编号，不符合条件时返回 {@code null}
+     */
     UUID lockLease(@Param("id") UUID id, @Param("attempt") int attempt, @Param("epoch") int epoch);
 
+    /**
+     * 反查挂载指定子流程的网关任务。
+     *
+     * @param child 子流程编号
+     * @return 父级网关任务编号列表
+     */
     List<UUID> parentRuns(@Param("child") UUID child);
 
+    /**
+     * 按租户和提交人锁定网关任务，供暂停或恢复前检查状态。
+     *
+     * @param id 网关任务编号
+     * @param tenant 租户标识
+     * @param owner 任务提交人标识
+     * @return 仅含当前任务状态的列表，未匹配时返回空列表
+     */
     List<String> lockState(@Param("id") UUID id, @Param("tenant") String tenant, @Param("owner") String owner);
 
+    /**
+     * 暂停运行中的任务并清除租约。
+     *
+     * @param id 网关任务编号
+     * @return 更新行数，任务不在运行中时为零
+     */
     int pause(@Param("id") UUID id);
 
+    /**
+     * 将已暂停的任务重新入队，重置尝试次数并递增恢复轮次以区分旧执行。
+     *
+     * @param id 网关任务编号
+     * @return 更新行数，任务未暂停时为零
+     */
     int resume(@Param("id") UUID id);
 
+    /**
+     * 持久化一条网关任务事件，供客户端断线后重放。
+     *
+     * @param id 网关任务编号
+     * @param event 事件内容的 JSON 字符串
+     * @return 新增的事件行数
+     */
     int appendEvent(@Param("id") UUID id, @Param("event") String event);
 
+    /**
+     * 按序号升序读取游标之后的网关事件。
+     *
+     * @param id 网关任务编号
+     * @param after 已读取的最后一个事件序号，不含该序号
+     * @return 最多 96 条可重放的事件帧
+     */
     List<FrameRow> frames(@Param("id") UUID id, @Param("after") long after);
 
     /** 同一事务写入的任务、授权、计划及证据。 */
@@ -78,6 +245,14 @@ public interface GatewayMapper extends BaseMapper<GatewayRun> {
     record FrameRow(long id, String event) {
     }
 
+    /**
+     * 查询同一租户下本人提交的网关任务，供调用方校验重复请求。
+     *
+     * @param id 网关任务编号
+     * @param tenant 租户标识
+     * @param owner 任务提交人标识
+     * @return 仅包含会话编号和请求指纹的记录，未找到时返回 {@code null}
+     */
     default GatewayRun findSubmission(UUID id, String tenant, String owner) {
         return selectOne(Wrappers.lambdaQuery(GatewayRun.class)
             .select(GatewayRun::getThreadId, GatewayRun::getFingerprint)
@@ -86,12 +261,24 @@ public interface GatewayMapper extends BaseMapper<GatewayRun> {
             .eq(GatewayRun::getOwnerId, owner));
     }
 
+    /**
+     * 统计本租户排队中、运行中和已暂停的网关任务。
+     *
+     * @param tenant 租户标识
+     * @return 占用租户配额的任务数
+     */
     default long activeCount(String tenant) {
         return selectCount(Wrappers.lambdaQuery(GatewayRun.class)
             .eq(GatewayRun::getTenant, tenant)
             .in(GatewayRun::getState, "QUEUED", "RUNNING", "PAUSED"));
     }
 
+    /**
+     * 判断会话中是否仍有排队中、运行中或已暂停的任务。
+     *
+     * @param thread 助手会话编号
+     * @return 存在任一此类任务时为真
+     */
     default boolean activeThread(UUID thread) {
         return exists(Wrappers.lambdaQuery(GatewayRun.class)
             .eq(GatewayRun::getThreadId, thread)

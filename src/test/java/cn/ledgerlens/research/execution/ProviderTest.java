@@ -42,7 +42,7 @@ class ProviderTest {
         try {
             URI origin = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
             var model = ModelConfig.chatModel(origin,"/gateway/chat","test-route","fixture-key");
-            var out = new AgentEngine(model).execute(AgentTest.question("查集中度"));
+            var out = AgentTest.engine(model).execute(AgentTest.question("查集中度"));
             assertThat(out.state()).isEqualTo("DRAFT");
             assertThat(out.report().concentration().limitPct()).isEqualByComparingTo("30");
             assertThat(out.report().message()).isNull();

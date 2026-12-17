@@ -27,6 +27,15 @@
         WHERE tenant = #{tenant} AND subject = #{subject} AND session_id = #{session}
     </select>
 
+    <select id="revisions" resultType="cn.ledgerlens.intelligence.context.MemoryMapper$Revisions">
+        SELECT (SELECT coalesce(max(seq), 0) FROM intel_turn
+                WHERE tenant = #{tenant} AND subject = #{subject} AND session_id = #{session}) AS turn,
+               coalesce((SELECT source_seq FROM intel_summary
+                         WHERE tenant = #{tenant} AND subject = #{subject} AND session_id = #{session}), 0) AS summary,
+               (SELECT coalesce(jsonb_object_agg(field_name, source_seq)::text, '{}') FROM intel_profile
+                WHERE tenant = #{tenant} AND subject = #{subject}) AS profile
+    </select>
+
     <select id="recent" resultType="cn.ledgerlens.intelligence.context.MemoryMapper$RecentTurn">
         SELECT seq, question, result
         FROM intel_turn

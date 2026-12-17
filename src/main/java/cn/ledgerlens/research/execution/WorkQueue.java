@@ -37,22 +37,28 @@ public class WorkQueue {
      */
     @Transactional(rollbackFor = Exception.class)
     public Optional<Job> claim() {
-        // SKIP LOCKED 使其他进程跳过正在领取的行。事务在模型调用前提交，不长时间占用连接。
+        // SKIP LOCKED 使进程跳过正在进行事务的行。
         var row = mapper.lockNext();
         if (row == null) {
             return Optional.empty();
         }
+
+        // 租约超时则放弃任务并记录超时
+        // 租约就是一个 worker 拿到一个任务的时间
         if ("RUNNING".equals(row.status())) {
             store.event(row.id(), "LEASE_EXPIRED", "system", "attempt=" + row.attempts());
         }
         var workflow = row.workflow() == null ? null : Workflow.valueOf(row.workflow());
         var job = new Job(row.id(), row.tenant(), row.owner(), row.snapshotId(), row.question(), workflow,
             json.read(row.payload(), Snapshot.class), row.attempts() + 1);
+
+        // 达到最大尝试 则放弃任务并记录失败
         if (job.attempt() > MAX_ATTEMPTS) {
             mapper.exhaust(job.id());
             store.event(job.id(), "FAILED", "system", "ATTEMPTS_EXHAUSTED");
             return Optional.empty();
         }
+        // 启动本次尝试
         mapper.startAttempt(job.attempt(), job.id());
         store.event(job.id(), "CLAIMED", "system", "attempt=" + job.attempt());
         return Optional.of(job);

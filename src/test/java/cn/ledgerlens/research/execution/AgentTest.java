@@ -1,6 +1,11 @@
 package cn.ledgerlens.research.execution;
 
 import cn.ledgerlens.bootstrap.ModelConfig;
+import cn.ledgerlens.research.execution.strategy.HoldingsReviewStrategy;
+import cn.ledgerlens.research.execution.strategy.ReviewPacketStrategy;
+import cn.ledgerlens.research.execution.strategy.WorkflowStrategyRegistry;
+import cn.ledgerlens.runtime.ModelCallLimiter;
+import io.agentscope.core.model.Model;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -9,6 +14,8 @@ import org.junit.jupiter.api.Test;
 
 import static cn.ledgerlens.research.Domain.*;
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * 核对持仓集中度的边界值，以及智能体生成报告前所需的工具证据。
@@ -18,6 +25,13 @@ import static org.assertj.core.api.Assertions.*;
  */
 public class AgentTest {
     public static final UUID ID = UUID.fromString("030bccb3-ce36-4025-a337-55159d712fa3");
+
+    /** 直接构造与应用相同的两种策略，测试可替换外部模型。 */
+    static AgentEngine engine(Model model) {
+        var holdings = new HoldingsReviewStrategy(model, new ModelCallLimiter(ModelCallLimiter.DEFAULT_LIMIT));
+        return new AgentEngine(new WorkflowStrategyRegistry(List.of(holdings, new ReviewPacketStrategy())));
+    }
+
     static WorkQueue.Job question(String text) {
         return new WorkQueue.Job(UUID.randomUUID(), "bank-a", "analyst", ID, text, null, snapshot(), 1);
     }
@@ -45,12 +59,12 @@ public class AgentTest {
     @Test void incompleteProductCheckCannotBecomeADraft() {
         var job = new WorkQueue.Job(UUID.randomUUID(), "bank-a", "analyst", ID, "只查市值",
                 Workflow.HOLDINGS_REVIEW, snapshot(), 1);
-        assertThatThrownBy(() -> new AgentEngine(new ModelConfig().localModel()).execute(job))
+        assertThatThrownBy(() -> engine(new ModelConfig().localModel()).execute(job))
                 .hasMessage("INCOMPLETE_HOLDINGS_REVIEW");
     }
 
     @Test void realAgentCanCallTwoToolsInOneTurn() {
-        var out = new AgentEngine(new ModelConfig().localModel()).execute(question("看概览和集中度"));
+        var out = engine(new ModelConfig().localModel()).execute(question("看概览和集中度"));
         assertThat(out.transcriptEntries()).isPositive();
         assertThat(out.tools()).containsExactlyInAnyOrder("portfolio_overview","concentration_check");
         assertThat(out.report().overview().totalMarketValue()).isEqualByComparingTo("1000.00");
@@ -58,9 +72,29 @@ public class AgentTest {
     }
 
     @Test void unsupportedRequestHasNoFinancialReport() {
-        var out = new AgentEngine(new ModelConfig().localModel()).execute(question("为我买入"));
+        var out = engine(new ModelConfig().localModel()).execute(question("为我买入"));
         assertThat(out.state()).isEqualTo("NEEDS_INPUT");
         assertThat(out.report().concentration()).isNull();
         assertThat(out.report().overview()).isNull();
+    }
+
+    @Test
+    void ordinaryQuestionAllowsOneToolAndRecordsProvider() {
+        var model = new ModelConfig().localModel();
+        var out = engine(model).execute(question("只查市值"));
+        assertThat(out.tools()).containsExactly("portfolio_overview");
+        assertThat(out.model()).isEqualTo(model.getModelName());
+        assertThat(out.report().concentration()).isNull();
+    }
+
+    @Test
+    void reviewPacketUsesOrderedLocalChecksWithoutProvider() {
+        var model = mock(Model.class);
+        var job = new WorkQueue.Job(UUID.randomUUID(), "bank-a", "analyst", ID, "只查市值",
+            Workflow.REVIEW_PACKET, snapshot(), 1);
+        var out = engine(model).execute(job);
+        assertThat(out.tools()).containsExactly("portfolio_overview", "concentration_check");
+        assertThat(out.model()).isNull();
+        verifyNoInteractions(model);
     }
 }

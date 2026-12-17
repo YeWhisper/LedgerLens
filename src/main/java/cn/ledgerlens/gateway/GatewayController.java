@@ -1,5 +1,6 @@
 package cn.ledgerlens.gateway;
 
+import cn.ledgerlens.dispatch.RunSignals;
 import cn.ledgerlens.gateway.execution.PlatformInput;
 import cn.ledgerlens.gateway.execution.PlatformStore;
 import cn.ledgerlens.intelligence.context.PolicyResearch;
@@ -51,11 +52,13 @@ import static cn.ledgerlens.gateway.execution.PlatformInput.Request;
 @RequestMapping("/v2")
 public class GatewayController {
     private final PlatformStore store;
+    private final RunSignals signals;
     private final PolicyResearch research;
     private final ObjectMapper json;
     private final Semaphore clients = new Semaphore(96);
 
-    GatewayController(PlatformStore store, ObjectMapper json, PolicyResearch research) {
+    GatewayController(PlatformStore store, ObjectMapper json, PolicyResearch research, RunSignals signals) {
+        this.signals = signals;
         this.store = store;
         this.json = json;
         this.research = research;
@@ -180,12 +183,19 @@ public class GatewayController {
                 return Flux.error(new Problem(HttpStatus.TOO_MANY_REQUESTS, "STREAM_LIMIT"));
             }
             var cursor = new AtomicLong(after);
+            var watch = signals.watch(id);
             // 先读终态再读事件，避免把“终态已提交、终态事件尚未查询”误判成已消费完毕。
             var finished = new AtomicBoolean();
             return Flux.defer(() -> {
+                    if (!watch.due()) {
+                        return Flux.<PlatformStore.Frame>empty();
+                    }
                     var state = store.state(who, id);
                     var page = store.frames(id, cursor.get());
-                    if (page.isEmpty() && Set.of("DONE", "FAILED").contains(state.status())) {
+                    if (!page.isEmpty()) {
+                        // 单次查询有分页上限，重连积压的事件需要连续补读到空页。
+                        watch.request();
+                    } else if (Set.of("DONE", "FAILED").contains(state.status())) {
                         finished.set(true);
                     }
                     return Flux.fromIterable(page);
@@ -196,7 +206,10 @@ public class GatewayController {
                     cursor.set(f.id());
                     return ServerSentEvent.builder(f.event()).id(Long.toString(f.id())).build();
                 }).takeUntilOther(Mono.delay(life.compareTo(Duration.ofMinutes(5)) < 0 ? life : Duration.ofMinutes(5)))
-                .doFinally(signal -> clients.release());
+                .doFinally(signal -> {
+                    watch.close();
+                    clients.release();
+                });
         });
     }
 }

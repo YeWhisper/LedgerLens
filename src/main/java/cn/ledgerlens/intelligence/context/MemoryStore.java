@@ -5,6 +5,7 @@ import cn.ledgerlens.intelligence.Data;
 import cn.ledgerlens.intelligence.IntelligenceModels;
 import cn.ledgerlens.intelligence.connector.TrustedConnections;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -13,11 +14,15 @@ import java.time.Duration;
 import java.util.*;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
+import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.lang.Nullable;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
+import reactor.core.publisher.Mono;
 
 import static cn.ledgerlens.intelligence.IntelligenceService.*;
 
@@ -32,6 +37,9 @@ public class MemoryStore {
     private static final com.knuddels.jtokkit.api.Encoding TOKENS =
         com.knuddels.jtokkit.Encodings.newLazyEncodingRegistry()
             .getEncoding(com.knuddels.jtokkit.api.EncodingType.CL100K_BASE);
+    private static final Duration CACHE_TIMEOUT = Duration.ofMillis(250);
+    private static final TypeReference<Map<String, String>> PROFILE_TYPE = new TypeReference<>() { };
+    private final ReactiveStringRedisTemplate contextCache;
     private final MemoryMapper mapper;
     private final TransactionTemplate tx;
     private final IntelligenceModels models;
@@ -41,6 +49,14 @@ public class MemoryStore {
 
     public MemoryStore(MemoryMapper mapper, TransactionTemplate tx, IntelligenceModels models, TrustedConnections http,
         Environment env, ObjectProvider<StringRedisTemplate> redis) {
+        this(mapper, tx, models, http, env, redis, null);
+    }
+
+    @Autowired
+    public MemoryStore(MemoryMapper mapper, TransactionTemplate tx, IntelligenceModels models, TrustedConnections http,
+        Environment env, ObjectProvider<StringRedisTemplate> redis, @Nullable ReactiveStringRedisTemplate contextCache) {
+        this.contextCache = env.getProperty("ledger.intelligence.redis-context", Boolean.class, false)
+            ? contextCache : null;
         this.mapper = mapper;
         this.tx = tx;
         this.models = models;
@@ -86,7 +102,9 @@ public class MemoryStore {
 
     public Context load(Caller c, UUID session, String query) {
         String k = digest(Data.json(List.of(c.tenant(), c.user(), session)));
-        Long revision = mapper.revision(c.tenant(), c.user(), session);
+        // 各项提取异步提交，单靠最新对话序号无法识别稍后到达的摘要和画像。
+        var versions = contextCache == null ? null : mapper.revisions(c.tenant(), c.user(), session);
+        long revision = versions == null ? mapper.revision(c.tenant(), c.user(), session) : versions.turn();
         String cache = "ledger:stm:" + k + ":" + revision;
         List<Turn> recent = null;
         if (cacheEnabled()) {
@@ -129,10 +147,60 @@ public class MemoryStore {
             kept.add(turn);
             budget -= cost;
         }
-        String summary = mapper.summary(c.tenant(), c.user(), session).orElse("");
-        Map<String, String> profile = new TreeMap<>();
-        mapper.profile(c.tenant(), c.user()).forEach(row -> profile.put(row.field(), row.value()));
-        return new Context(summary, List.copyOf(kept), recall(c, query), Map.copyOf(profile));
+        var details = details(c, session, versions);
+        return new Context(details.summary(), List.copyOf(kept), recall(c, query), details.profile());
+    }
+
+    /** 按来源版本读取缓存，旧请求的迟到回填只会写入旧键，由过期时间清理。 */
+    private Details details(Caller c, UUID session, MemoryMapper.Revisions versions) {
+        if (versions == null) {
+            return new Details(mapper.summary(c.tenant(), c.user(), session).orElse(""), profile(c));
+        }
+        String user = digest(Data.json(List.of(c.tenant(), c.user())));
+        String prefix = "ledger:context:{" + user + "}:";
+        String summaryKey = prefix + "summary:" + session + ":" + versions.summary();
+        String profileKey = prefix + "profile:" + digest(versions.profile());
+        String summary;
+        Map<String, String> fields;
+        try {
+            var cached = contextCache.opsForValue().multiGet(List.of(summaryKey, profileKey))
+                .blockOptional(CACHE_TIMEOUT).orElseThrow();
+            summary = cached.get(0);
+            fields = cached.get(1) == null ? null : Map.copyOf(Data.JSON.readValue(cached.get(1), PROFILE_TYPE));
+        } catch (Exception failure) {
+            FailureLog.warn(MemoryStore.class, failure, "Context cache unavailable, reading from database");
+            return new Details(mapper.summary(c.tenant(), c.user(), session).orElse(""), profile(c));
+        }
+
+        boolean missingSummary = summary == null;
+        boolean missingProfile = fields == null;
+        if (missingSummary) {
+            summary = mapper.summary(c.tenant(), c.user(), session).orElse("");
+        }
+        if (missingProfile) {
+            fields = profile(c);
+        }
+        try {
+            if (missingSummary || missingProfile) {
+                var values = contextCache.opsForValue();
+                Mono.when(missingSummary ? values.set(summaryKey, summary, Duration.ofMinutes(15)) : Mono.empty(),
+                    missingProfile ? values.set(profileKey, Data.json(fields), Duration.ofMinutes(30)) : Mono.empty())
+                    .block(CACHE_TIMEOUT);
+            }
+        } catch (RuntimeException failure) {
+            FailureLog.warn(MemoryStore.class, failure, "Context cache fill failed, retaining database values");
+        }
+        return new Details(summary, fields);
+    }
+
+    private Map<String, String> profile(Caller c) {
+        Map<String, String> fields = new TreeMap<>();
+        mapper.profile(c.tenant(), c.user()).forEach(row -> fields.put(row.field(), row.value()));
+        return Map.copyOf(fields);
+    }
+
+    /** 指定会话的摘要和同一用户跨会话共享的画像。 */
+    private record Details(String summary, Map<String, String> profile) {
     }
 
     private boolean cacheEnabled() {

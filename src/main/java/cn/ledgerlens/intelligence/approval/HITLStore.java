@@ -1,5 +1,6 @@
 package cn.ledgerlens.intelligence.approval;
 
+import cn.ledgerlens.dispatch.RunSignals;
 import cn.ledgerlens.flow.FlowEngine;
 import cn.ledgerlens.flow.FlowTypes.PausedSignal;
 import cn.ledgerlens.intelligence.Data;
@@ -26,10 +27,12 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class HITLStore {
     private final ApprovalMapper mapper;
+    private final RunSignals signals;
     private final FlowEngine flows;
     private final TransactionTemplate tx;
 
-    HITLStore(ApprovalMapper mapper, FlowEngine flows, TransactionTemplate tx) {
+    HITLStore(ApprovalMapper mapper, FlowEngine flows, TransactionTemplate tx, RunSignals signals) {
+        this.signals = signals;
         this.mapper = mapper;
         this.flows = flows;
         this.tx = tx;
@@ -124,6 +127,7 @@ public class HITLStore {
         mapper.appendEvent(run, Data.json(
             Map.of("type", "CUSTOM", "name", name, "value", Map.of("approvalId", id, "detail", detail), "timestamp",
                 System.currentTimeMillis())));
+        signals.appended(run);
     }
 
     /**

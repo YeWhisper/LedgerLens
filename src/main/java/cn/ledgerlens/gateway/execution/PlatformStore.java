@@ -1,6 +1,8 @@
 package cn.ledgerlens.gateway.execution;
 
 import cn.ledgerlens.RunObservation;
+import cn.ledgerlens.dispatch.RunSignals;
+import cn.ledgerlens.dispatch.SubmissionLimit;
 import cn.ledgerlens.documents.Documents;
 import cn.ledgerlens.flow.FlowTypes.Node;
 import cn.ledgerlens.flow.FlowTypes.Plan;
@@ -44,6 +46,8 @@ public class PlatformStore {
     private final GatewayMapper gateway;
     private final ObjectMapper mapper;
     private final JsonCodec json;
+    private final RunSignals signals;
+    private final SubmissionLimit limit;
     private final AssetRegistry assets;
     private final Documents docs;
     private final RunObservation observation;
@@ -55,7 +59,9 @@ public class PlatformStore {
         JsonCodec json, AssetRegistry assets, Documents docs, RunObservation observation, BizLogger logs,
         PolicyResearch policyResearch,
         cn.ledgerlens.intelligence.connector.UserEntitlements entitlements,
-        org.springframework.transaction.support.TransactionTemplate tx) {
+        org.springframework.transaction.support.TransactionTemplate tx, RunSignals signals, SubmissionLimit limit) {
+        this.limit = limit;
+        this.signals = signals;
         this.threads = threads;
         this.research = research;
         this.policyResearch = policyResearch;
@@ -80,6 +86,7 @@ public class PlatformStore {
     }
 
     public Ticket submit(Identity who, Request input) {
+        limit.check(who.tenant());
         UUID id = input.runId() == null ? UUID.randomUUID() : input.runId();
         String fingerprint = sha(json.write(input));
         var replay = replay(who, id, fingerprint);
@@ -188,6 +195,7 @@ public class PlatformStore {
         if (count == 0) {
             throw Problem.conflict("RUN_ID_UNAVAILABLE");
         }
+        signals.queued(RunSignals.Queue.GATEWAY);
         insert(id, "RUN_STARTED", Map.of("runId", id, "threadId", thread));
         insert(id, "MESSAGES_SNAPSHOT",
             Map.of("messages", List.of(Map.of("id", id + "-user", "role", "user", "content", question))));
@@ -296,6 +304,7 @@ public class PlatformStore {
         if (paused && gateway.ready(j.id())) {
             // 用户可能在旧 worker 把 PAUSED 写回网关之前就按了恢复。
             gateway.requeue(j.id());
+            signals.queued(RunSignals.Queue.GATEWAY);
             return;
         }
         gateway.finish(paused ? "PAUSED" : "DONE", text, j.id());
@@ -362,6 +371,7 @@ public class PlatformStore {
             }
             case "RESUMED" -> {
                 gateway.resume(run);
+                signals.queued(RunSignals.Queue.GATEWAY);
                 insert(run, "CUSTOM", Map.of("name", "resumed", "value", true));
             }
             default -> insert(run, "CUSTOM", Map.of("name", "flow", "value",
@@ -374,6 +384,7 @@ public class PlatformStore {
         event.put("type", type);
         event.put("timestamp", System.currentTimeMillis());
         gateway.appendEvent(id, json.write(event));
+        signals.appended(id);
     }
 
     public List<Frame> frames(UUID id, long after) {

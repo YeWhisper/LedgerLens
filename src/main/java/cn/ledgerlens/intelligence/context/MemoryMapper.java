@@ -60,6 +60,17 @@ public interface MemoryMapper {
     long revision(@Param("tenant") String tenant, @Param("subject") String subject, @Param("session") UUID session);
 
     /**
+     * 在同一数据库快照中读取近期对话、会话摘要和各画像字段的来源版本。
+     *
+     * @param tenant 租户标识
+     * @param subject 当前用户标识
+     * @param session 会话编号
+     * @return 生成缓存键所需的版本信息，不包含问答和画像正文
+     */
+    Revisions revisions(@Param("tenant") String tenant, @Param("subject") String subject,
+        @Param("session") UUID session);
+
+    /**
      * 按对话序号倒序读取用户会话近 30 天的问答。
      *
      * @param tenant 租户标识
@@ -211,6 +222,10 @@ public interface MemoryMapper {
 
     /** 短期上下文中按序排列的问答。 */
     record RecentTurn(long seq, String question, String result) {
+    }
+
+    /** 对话和摘要使用各自的来源序号，画像保留每个字段的序号以识别乱序写入。 */
+    record Revisions(long turn, long summary, String profile) {
     }
 
     /** 用户画像中的单个字段。 */

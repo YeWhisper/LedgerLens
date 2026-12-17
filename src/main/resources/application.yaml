@@ -46,6 +46,15 @@ management:
     show-details: never
 logging.level.io.agentscope: OFF
 ledger:
+  # 三项可独立开启。默认沿用数据库轮询、原有记忆读取和队列配额。
+  redis:
+    # 投研队列、网关队列和 SSE 共用提交后通知，漏收时约每两秒查库补偿。
+    notifications: ${LEDGER_REDIS_NOTIFICATIONS:false}
+    # 同一租户所有投研和网关提交请求（含重试）共用 60 秒计数，0 表示关闭。
+    submissions-per-minute: ${LEDGER_REDIS_SUBMISSIONS_PER_MINUTE:0}
+  intelligence:
+    # 开启后 Redis 存储会话摘要和用户画像，与已有的 redis-stm 开关相互独立。
+    redis-context: ${LEDGER_INTELLIGENCE_REDIS_CONTEXT:false}
   deepseek:
     # 本机密钥来自上面导入的文件，部署时可设置同名环境变量。
     api-key: ${DEEPSEEK_API_KEY:}

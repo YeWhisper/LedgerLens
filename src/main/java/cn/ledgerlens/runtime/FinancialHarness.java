@@ -74,6 +74,11 @@ public final class FinancialHarness implements AutoCloseable {
         return agent;
     }
 
+    /**
+     * 记录的转录条目数
+     * @param sessionId
+     * @return
+     */
     public long recordedEntries(String sessionId) {
         return transcripts.listSegments(new TranscriptRef(tenant, name, sessionId)).stream()
             .mapToLong(segment -> segment.seqEnd() - segment.seqStart() + 1).sum();

@@ -1,15 +1,12 @@
 package cn.ledgerlens.research.execution;
 
 import cn.ledgerlens.research.Domain.*;
+import cn.ledgerlens.research.execution.strategy.WorkflowStrategy;
+import cn.ledgerlens.research.execution.strategy.WorkflowStrategyRegistry;
 import cn.ledgerlens.runtime.FinancialHarness;
-import cn.ledgerlens.runtime.ModelCallLimiter;
 import io.agentscope.core.agent.RuntimeContext;
-import io.agentscope.core.model.Model;
 import io.agentscope.core.tool.Tool;
-import io.agentscope.core.tool.Toolkit;
-import io.agentscope.core.tool.ToolkitConfig;
 import io.agentscope.harness.agent.HarnessAgent;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -26,60 +23,58 @@ import java.util.UUID;
  */
 @Service
 public class AgentEngine {
-    private static final Model REVIEW_PACKET_MODEL = new ReviewPacketModel();
     private static final Duration REVIEW_TIMEOUT = Duration.ofSeconds(45);
-    private final Model model;
-    private final ModelCallLimiter modelCalls;
+    private final WorkflowStrategyRegistry strategies;
 
-    AgentEngine(Model model) {
-        this(model, new ModelCallLimiter(ModelCallLimiter.DEFAULT_LIMIT));
+    AgentEngine(WorkflowStrategyRegistry strategies) {
+        this.strategies = strategies;
     }
 
-    @Autowired
-    AgentEngine(Model model, ModelCallLimiter modelCalls) {
-        this.model = model;
-        this.modelCalls = modelCalls;
-    }
-
+    /**
+     * 执行投研任务，避免将缺少市值或集中度的复核报告送审。
+     *
+     * @param job 已领取且绑定估值快照的任务
+     * @return 供队列写回的报告和执行证据
+     * @throws IllegalStateException 显式复核任务缺少必要的检查结果时抛出
+     */
     public Output execute(WorkQueue.Job job) {
-        // 执行任务
-        var output = runWithHarness(job);
-        // 工作台承诺同时检查市值和集中度。模型少调一个工具时由队列重试，避免将半份报告送审。
-        if ((job.workflow() == Workflow.HOLDINGS_REVIEW || job.workflow() == Workflow.REVIEW_PACKET)
-            && (output.report().overview() == null || output.report().concentration() == null)) {
+        var output = runWithHarness(job, strategies.resolve(job.workflow()));
+        // 普通提问允许单项查询和澄清。指定复核工作流时，由队列重试缺项的报告。
+        if (job.workflow() != null && (output.report().overview() == null || output.report().concentration() == null)) {
             throw new IllegalStateException("INCOMPLETE_HOLDINGS_REVIEW");
         }
         return output;
     }
 
     /**
-     * 使用harness运行任务。
-     * @param job
-     * @return
+     * 为本次尝试独立绑定快照工具和运行环境。
+     *
+     * @param job 当前任务及其执行身份
+     * @param strategy 本次任务的模型和工具调度策略
+     * @return 工具生成的报告及审计信息
      */
-    private Output runWithHarness(WorkQueue.Job job) {
-        // 每次尝试独享工具实例。租户、快照和限额在提交阶段已绑定，模型没有改写它们的参数。
+    private Output runWithHarness(WorkQueue.Job job, WorkflowStrategy strategy) {
+        // 加载用户的快照
         var skills = new PortfolioSkills(job.snapshot());
-        boolean fixedPacket = job.workflow() == Workflow.REVIEW_PACKET;
-        // 固定复核包先汇总再检查，执行顺序也是审计时间线的顺序。
-        var toolkit = fixedPacket ? new Toolkit(ToolkitConfig.builder().parallel(false).build()) : new Toolkit();
+        // 创建工具包并注册技能
+        var toolkit = strategy.createToolkit();
         toolkit.registerTool(skills);
+
         var runtime = new FinancialHarness(job.tenant(), "LedgerLens", toolkit);
-        var builder = runtime.builder().model(fixedPacket ? REVIEW_PACKET_MODEL : model).maxIters(2).maxRetries(1)
+        // 配置运行时环境
+        var builder = runtime.builder().maxIters(2).maxRetries(1)
             .sysPrompt("""
                 你负责金融内部报表意图分派。查询总值、规模或持仓数量用 portfolio_overview。
                 查询集中度、持仓权重、越限明细用 concentration_check。可同时调用两者。
                 交易指令、预测、含糊或无关问题调用 clarify。始终调用工具。不要生成数值。
                 """);
-        if (!fixedPacket) {
-            builder.middleware(modelCalls);
-        }
+        strategy.configure(builder);
+        // 构建运行时环境
         try (runtime; HarnessAgent agent = runtime.build()) {
             var ctx = RuntimeContext.builder().sessionId(job.id().toString()).userId(job.owner()).build();
             agent.call(job.question(), ctx).block(REVIEW_TIMEOUT);
         }
-        String providerModel = fixedPacket ? null : model.getModelName();
-        return skills.output(job.snapshotId(), providerModel, runtime.recordedEntries(job.id().toString()));
+        return skills.output(job.snapshotId(), strategy.providerModel(), runtime.recordedEntries(job.id().toString()));
     }
 
     /**

@@ -1,5 +1,6 @@
 package cn.ledgerlens.gateway.execution;
 
+import cn.ledgerlens.dispatch.RunSignals;
 import cn.ledgerlens.observability.FailureLog;
 import org.springframework.scheduling.concurrent.CustomizableThreadFactory;
 import cn.ledgerlens.RunObservation;
@@ -39,6 +40,7 @@ import static cn.ledgerlens.flow.FlowTypes.*;
 class PlatformWorker {
     private final Object lifecycleLock = new Object();
     private final PlatformStore store;
+    private final RunSignals.Watch watch;
     private final FlowEngine flow;
     private final Documents docs;
     private final IntelligenceService intelligence;
@@ -53,7 +55,8 @@ class PlatformWorker {
 
     PlatformWorker(PortfolioSnapshots research, PlatformStore store, FlowEngine flow, Documents docs,
         IntelligenceService intelligence, MeterRegistry meters, JsonCodec json, RunObservation observation,
-        SandboxWorkspace sandbox) {
+        SandboxWorkspace sandbox, RunSignals signals) {
+        this.watch = signals.watch(RunSignals.Queue.GATEWAY);
         this.store = store;
         this.flow = flow;
         this.docs = docs;
@@ -76,10 +79,11 @@ class PlatformWorker {
     void poll() {
         synchronized (lifecycleLock) {
             // 与 stop() 互斥，保证已领取的任务能交给线程池，再开始关闭。模型调用在线程池内执行。
-            if (active.size() >= 2 || pool.isShutdown()) {
+            if (active.size() >= 2 || pool.isShutdown() || !watch.due()) {
                 return;
             }
             store.claim().ifPresent(job -> {
+                watch.request();
                 active.put(job.id(), job);
                 pool.execute(() -> {
                     try (var trace = FailureLog.bind(job.trace().traceId())) {

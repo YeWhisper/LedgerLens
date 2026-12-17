@@ -1,5 +1,6 @@
 package cn.ledgerlens.research.review;
 
+import cn.ledgerlens.dispatch.SubmissionLimit;
 import cn.ledgerlens.research.Domain.Actor;
 import cn.ledgerlens.research.Domain.Question;
 import cn.ledgerlens.research.Domain.Review;
@@ -25,9 +26,11 @@ import java.util.UUID;
 @RequestMapping("/v1")
 class ResearchController {
     private final RunStore store;
+    private final SubmissionLimit limit;
     private final PortfolioSnapshots snapshots;
 
-    ResearchController(RunStore store, PortfolioSnapshots snapshots) {
+    ResearchController(RunStore store, PortfolioSnapshots snapshots, SubmissionLimit limit) {
+        this.limit = limit;
         this.store = store;
         this.snapshots = snapshots;
     }
@@ -51,7 +54,9 @@ class ResearchController {
     @PostMapping("/runs")
     ResponseEntity<?> submit(JwtAuthenticationToken jwt, @RequestHeader("Idempotency-Key") String key,
         @Valid @RequestBody Question question) {
-        RunStore.Ticket ticket = store.submit(actor(jwt), key, question);
+        var requester = actor(jwt);
+        limit.check(requester.tenant());
+        RunStore.Ticket ticket = store.submit(requester, key, question);
         return ResponseEntity.status(ticket.replay() ? 200 : 202).location(URI.create("/v1/runs/" + ticket.id()))
             .body(ticket);
     }

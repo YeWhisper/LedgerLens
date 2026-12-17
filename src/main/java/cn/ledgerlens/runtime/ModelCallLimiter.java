@@ -23,7 +23,7 @@ import java.util.function.Supplier;
  * @author LedgerLens
  * @since 2.0.0
  */
-public final class ModelCallLimiter implements MiddlewareBase, MeterBinder {
+public final class  ModelCallLimiter implements MiddlewareBase, MeterBinder {
     public static final int DEFAULT_LIMIT = 8;
 
     private final int limit;

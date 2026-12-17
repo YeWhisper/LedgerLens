@@ -1,5 +1,6 @@
 package cn.ledgerlens.research.review;
 
+import cn.ledgerlens.dispatch.RunSignals;
 import cn.ledgerlens.shared.InputPrivacy;
 import cn.ledgerlens.shared.JsonCodec;
 import cn.ledgerlens.shared.Problem;
@@ -28,8 +29,10 @@ import static cn.ledgerlens.research.Domain.*;
 public class RunStore {
     private final ResearchRunMapper mapper;
     private final JsonCodec json;
+    private final RunSignals signals;
 
-    RunStore(ResearchRunMapper mapper, JsonCodec json) {
+    RunStore(ResearchRunMapper mapper, JsonCodec json, RunSignals signals) {
+        this.signals = signals;
         this.mapper = mapper;
         this.json = json;
     }
@@ -68,6 +71,7 @@ public class RunStore {
         var run = ResearchRun.queued(actor, key, digest, snapshot, question);
         mapper.insert(run);
         event(run.getId(), "SUBMITTED", actor.subject(), "");
+        signals.queued(RunSignals.Queue.RESEARCH);
         return new Ticket(run.getId(), false);
     }
 

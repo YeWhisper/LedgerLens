@@ -150,12 +150,21 @@ class A2aPeers {
 
     /**
      * 指定对端获准使用的地址、路径、服务名以及可访问它的租户。
+     *
+     * @param origins 允许访问的对端地址列表，未启用服务发现时使用首个地址
+     * @param tenants 获准调用该对端的租户标识列表
+     * @param path 对端的 JSON-RPC 接口路径，默认使用 {@code /v2/a2a}
+     * @param service 在 Nacos 中查找对端实例的服务名，留空时直接使用配置的首个地址
      */
     record Peer(List<URI> origins, List<String> tenants, String path, String service) {
     }
 
     /**
      * 描述发往另一智能体的问题，携带对端去重和关联会话使用的标识。
+     *
+     * @param messageId 本条消息的唯一标识，重发时沿用以便对端去重
+     * @param contextId 对端会话标识，追问时传回以延续上下文，新会话可省略
+     * @param question 发送给对端智能体的问题正文，不能为空白，最长 3000 个字符
      */
     record Query(String messageId, String contextId, String question) {
         Query {

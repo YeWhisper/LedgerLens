@@ -27,7 +27,14 @@ public class RunSignals {
 
     /** 需要独立唤醒的任务队列。 */
     public enum Queue {
-        RESEARCH, GATEWAY
+        /**
+         * 研究队列
+         */
+        RESEARCH,
+        /**
+         * 网关队列
+         */
+        GATEWAY
     }
 
     /** 事务内发布的变更提示，只含队列名或任务编号。 */
@@ -112,6 +119,7 @@ public class RunSignals {
                 return true;
             }
             long now = System.nanoTime();
+            // 仍有未处理的通知，不允许查库
             if (!requested.getAndSet(false) && now - nextScan < 0) {
                 return false;
             }

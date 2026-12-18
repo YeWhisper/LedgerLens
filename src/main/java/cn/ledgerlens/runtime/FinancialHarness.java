@@ -17,6 +17,7 @@ import java.util.Set;
 /**
  * 每次执行独享 Harness 工作区。报告仅持久化已确认的工具和转录条数，原始对话留在本次调用内。
  *
+ *  金融harness
  * @author LedgerLens
  * @since 2.0.0
  */

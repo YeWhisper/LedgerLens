@@ -231,17 +231,44 @@ public interface GatewayMapper extends BaseMapper<GatewayRun> {
      */
     List<FrameRow> frames(@Param("id") UUID id, @Param("after") long after);
 
-    /** 同一事务写入的任务、授权、计划及证据。 */
+    /**
+     * 同一事务写入的任务、授权、计划及证据。
+     *
+     * @param id 网关任务编号，同一请求重复提交时用于查找原任务
+     * @param thread 承载本轮对话的会话编号
+     * @param tenant 提交人所在的租户标识，用于隔离不同租户的任务
+     * @param owner 提交任务的用户标识，用于校验任务归属
+     * @param fingerprint 归一化请求的 SHA-256 摘要，用于判断同一任务编号对应的输入是否一致
+     * @param payload 补齐会话和任务编号、对问题脱敏后保存的请求 JSON
+     * @param scopes 提交时用户权限范围的 JSON 数组，供后台恢复执行身份
+     * @param plan 提交时确定的主执行计划 JSON，供后台按提交时的配置执行
+     * @param mountedPlan 智能体挂载的子工作流计划 JSON，未挂载时为 {@code null}
+     * @param traceId 提交请求的链路标识，用于关联异步执行日志
+     * @param spanId 提交请求在链路中的操作标识，后台追踪用它关联上游调用
+     * @param sampled 提交请求的链路是否被采样，供后台执行沿用
+     * @param investigation 本轮持仓对比和制度证据的 JSON，供后台执行及后续追问使用
+     */
     record Submission(UUID id, UUID thread, String tenant, String owner, String fingerprint, String payload,
         String scopes, String plan, String mountedPlan, String traceId, String spanId, Boolean sampled,
         String investigation) {
     }
 
-    /** 已校验归属及制度权限的任务状态。 */
+    /**
+     * 已校验归属及制度权限的任务状态。
+     *
+     * @param thread 查询到的任务所属的会话编号
+     * @param state 数据库中记录的任务状态，如排队中、运行中或已完成
+     * @param result 任务写回的答复正文，尚无答复时为 {@code null}
+     */
     record RunState(UUID thread, String state, String result) {
     }
 
-    /** 按游标返回的持久化事件。 */
+    /**
+     * 按游标返回的持久化事件。
+     *
+     * @param id 持久化事件的递增序号，用于按游标分页读取
+     * @param event 数据库中保存的事件 JSON 字符串，回放前解析为事件对象
+     */
     record FrameRow(long id, String event) {
     }
 

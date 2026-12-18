@@ -26,6 +26,9 @@ import java.util.UUID;
 @RequestMapping("/v1")
 class ResearchController {
     private final RunStore store;
+    /**
+     * 提交限制
+     */
     private final SubmissionLimit limit;
     private final PortfolioSnapshots snapshots;
 

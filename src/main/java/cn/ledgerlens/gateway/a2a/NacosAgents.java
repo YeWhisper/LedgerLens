@@ -179,6 +179,15 @@ class NacosAgents {
 
     /**
      * 保存 Nacos 实例注册、续约和发现所需的部署参数。
+     *
+     * @param origin Nacos 服务端的 HTTPS 基础地址，用于登录、注册和发现实例
+     * @param namespace 注册和查询服务时使用的 Nacos 命名空间标识
+     * @param group 服务所在的分组，未指定时使用 {@code DEFAULT_GROUP}
+     * @param username 向 Nacos 申请访问令牌的用户名，留空时跳过登录
+     * @param password 与 Nacos 登录用户名配套的密码
+     * @param service 本地智能体在 Nacos 注册的服务名，未配置时不注册本实例
+     * @param ip 本实例向 Nacos 登记的 IP 地址
+     * @param port 本实例向 Nacos 登记的服务端口，取值范围为 1 至 65535
      */
     record Config(URI origin, String namespace, String group, String username, String password, String service,
                   String ip, Integer port) {

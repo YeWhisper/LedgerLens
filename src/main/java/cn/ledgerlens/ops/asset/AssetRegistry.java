@@ -3,14 +3,15 @@ package cn.ledgerlens.ops.asset;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Service;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.event.EventListener;
-import org.springframework.stereotype.Service;
 
 /**
  * 按租户和人员读取生效的运营配置，并在灰度发布时选择该用户对应的版本。
@@ -81,7 +82,8 @@ public class AssetRegistry {
     /** 已明确下线的同名内置资产须保持下线。草稿和未进首发灰度的用户继续使用发布前的行为。 */
     public Set<String> disabled(String tenant, String kind) {
         var names = new HashSet<String>();
-        for (var entry : load(tenant, kind)) {
+        List<Entry> load = load(tenant, kind);
+        for (var entry : load) {
             if (entry.stable() == null && entry.candidate() == null) {
                 names.add(entry.name());
             }

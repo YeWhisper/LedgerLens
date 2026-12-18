@@ -19,16 +19,16 @@ import cn.ledgerlens.security.ThreadAccess;
 import cn.ledgerlens.shared.InputPrivacy;
 import cn.ledgerlens.shared.JsonCodec;
 import cn.ledgerlens.shared.Problem;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
-import org.springframework.http.HttpStatus;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import static cn.ledgerlens.gateway.execution.PlatformInput.Request;
 
@@ -40,20 +40,20 @@ import static cn.ledgerlens.gateway.execution.PlatformInput.Request;
  */
 @Service
 public class PlatformStore {
-    private final ThreadAccess threads;
-    private final PortfolioSnapshots research;
-    private final PolicyResearch policyResearch;
-    private final GatewayMapper gateway;
-    private final ObjectMapper mapper;
-    private final JsonCodec json;
-    private final RunSignals signals;
-    private final SubmissionLimit limit;
-    private final AssetRegistry assets;
-    private final Documents docs;
-    private final RunObservation observation;
-    private final BizLogger logs;
-    private final cn.ledgerlens.intelligence.connector.UserEntitlements entitlements;
-    private final org.springframework.transaction.support.TransactionTemplate tx;
+    private final ThreadAccess threads;// 线程访问
+    private final PortfolioSnapshots research;// 研究对象快照
+    private final PolicyResearch policyResearch;// 策略研究
+    private final GatewayMapper gateway;// 网关映射
+    private final ObjectMapper mapper;// JSON映射器
+    private final JsonCodec json;// JSON编码器
+    private final RunSignals signals;// 运行信号
+    private final SubmissionLimit limit;// 提交限制
+    private final AssetRegistry assets;// 资产注册
+    private final Documents docs;// 文档
+    private final RunObservation observation;// 运行观察
+    private final BizLogger logs;// 业务日志
+    private final cn.ledgerlens.intelligence.connector.UserEntitlements entitlements;// 用户权限
+    private final org.springframework.transaction.support.TransactionTemplate tx;// 事务模板
 
     PlatformStore(ThreadAccess threads, PortfolioSnapshots research, GatewayMapper gateway, ObjectMapper mapper,
         JsonCodec json, AssetRegistry assets, Documents docs, RunObservation observation, BizLogger logs,
@@ -76,8 +76,14 @@ public class PlatformStore {
         this.tx = tx;
     }
 
-    static String sha(String s) {
+    /**
+     * SHA-256摘要
+     * @param s
+     * @return
+     */
+    static String sha256(String s) {
         try {
+            // 把二进制转成十六进制
             return HexFormat.of()
                 .formatHex(MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
@@ -87,15 +93,19 @@ public class PlatformStore {
 
     public Ticket submit(Identity who, Request input) {
         limit.check(who.tenant());
-        UUID id = input.runId() == null ? UUID.randomUUID() : input.runId();
-        String fingerprint = sha(json.write(input));
-        var replay = replay(who, id, fingerprint);
+        UUID runId = input.runId() == null ? UUID.randomUUID() : input.runId();
+        // 指纹
+        String fingerprint = sha256(json.write(input));
+        Optional<Ticket> replay = replay(who, runId, fingerprint);
+        // 有任务
         if (replay.isPresent()) {
             return replay.get();
         }
-        // 仅新建会话可指定研究对象。追问从本人的历史任务恢复，检索不占用租户入队锁。
+
         var prior = input.threadId() == null ? null : previousInvestigation(who, input.threadId());
         var focus = prior == null ? input.focus() : prior.focus();
+
+        // focus 不为null 进入研究模式 限制用户传入的参数
         if (focus != null && (input.workflow() != null || !"assistant".equals(input.agent())
             || input.snapshotId() != null || (input.intentOverride() != null && !input.intentOverride().isNull())
             || !input.documents().isEmpty()
@@ -104,14 +114,17 @@ public class PlatformStore {
         }
         Plan plan;
         if (input.workflow() == null) {
+            // 无工作流，使用默认计划
             plan =
                 new Plan(Strategy.ONE_AGENT, List.of(new Node("answer", input.agent(), "回答本轮用户问题", List.of())),
                     1);
         } else {
+            // 有工作流，使用工作流计划
             var spec =
                 assets.active(who.tenant(), "WORKFLOW", input.workflow(), who.user()).orElseThrow(Problem::missing);
             plan = mapper.convertValue(spec, Plan.class);
         }
+        // 检查代理
         checkAgents(who, plan);
         Plan mounted = null;
         if (focus == null && plan.strategy() == Strategy.ONE_AGENT) {
@@ -127,14 +140,26 @@ public class PlatformStore {
         String question = InputPrivacy.redact(input.question(), 3000);
         var investigation = focus == null ? null : policyResearch.investigate(who, focus, question, prior);
         // 对外授权已完成，事务只对通过审核的计划快照做入队、配额和幂等检查。
-        return tx.execute(t -> enqueue(who, input, id, fingerprint, plan, pinned, question, investigation));
+        return tx.execute(t -> enqueue(who, input, runId, fingerprint, plan, pinned, question, investigation));
     }
 
+    /**
+     * 从本人历史任务恢复
+     * @param who
+     * @param thread
+     * @return
+     */
     private Investigation previousInvestigation(Identity who, UUID thread) {
         var stored = gateway.latestEvidence(thread, who.tenant(), who.user());
         return stored == null ? null : authorizedInvestigation(who, stored);
     }
 
+    /**
+     * 授权调查
+     * @param who
+     * @param stored
+     * @return
+     */
     private Investigation authorizedInvestigation(Identity who, String stored) {
         var investigation = json.read(stored, Investigation.class);
         if (!who.scopes().containsAll(investigation.previous().requiredScopes())
@@ -143,17 +168,38 @@ public class PlatformStore {
         }
         return investigation;
     }
+    /**
+     * 播放任务
+     * @param who
+     * @param runId
+     * @param fingerprint
+     * @return
+     */
 
-    private Optional<Ticket> replay(Identity who, UUID id, String fingerprint) {
-        var row = gateway.findSubmission(id, who.tenant(), who.user());
-        if (row == null) {
+    private Optional<Ticket> replay(Identity who, UUID runId, String fingerprint) {
+        // 查询同一租户下本人提交的网关任务
+        GatewayRun run = gateway.findSubmission(runId, who.tenant(), who.user());
+        if (run == null) {
             return Optional.empty();
         }
-        if (!fingerprint.equals(row.getFingerprint())) {
+        // 验证指纹
+        if (!fingerprint.equals(run.getFingerprint())) {
             throw Problem.conflict("RUN_ID_REUSED");
         }
-        return Optional.of(new Ticket(id, row.getThreadId()));
+        return Optional.of(new Ticket(runId, run.getThreadId()));
     }
+    /**
+     * 入队
+     * @param who
+     * @param input
+     * @param id
+     * @param fingerprint
+     * @param plan
+     * @param mounted
+     * @param question
+     * @param investigation
+     * @return
+     */
 
     private Ticket enqueue(Identity who, Request input, UUID id, String fingerprint, Plan plan, Plan mounted,
         String question, Investigation investigation) {
@@ -209,6 +255,11 @@ public class PlatformStore {
         return new Ticket(id, thread);
     }
 
+    /**
+     * 检查代理
+     * @param who
+     * @param plan
+     */
     private void checkAgents(Identity who, Plan plan) {
         var disabled = assets.disabled(who.tenant(), "AGENT");
         for (Node node : plan.nodes()) {
@@ -394,12 +445,26 @@ public class PlatformStore {
 
     /**
      * 受理请求后返回的运行编号和会话编号，供查询和订阅使用。
+     *
+     * @param runId 已受理的任务编号，用于查询状态或订阅该任务的事件
+     * @param threadId 任务所属的会话编号，后续追问时传回此编号
      */
     public record Ticket(UUID runId, UUID threadId) {
     }
 
     /**
      * 后台领取的任务快照，携带执行身份、计划和本次写回的租约信息。
+     *
+     * @param id 本次领取的任务编号，同一任务重试时保持不变
+     * @param thread 任务所属的会话编号，用于关联上下文
+     * @param who 从提交记录恢复的执行身份，包含租户、用户及其权限范围
+     * @param input 从入队记录恢复的请求，包含脱敏后的问题和本轮绑定的资源
+     * @param plan 提交时确定的主执行计划，指定参与的智能体和执行顺序
+     * @param mounted 主智能体可调用的子工作流计划，未挂载时为 {@code null}
+     * @param attempt 当前恢复轮次内的执行序号，从 1 开始，每次重新领取时加 1
+     * @param resumeEpoch 任务每次从暂停中恢复时递增的轮次，用于阻止恢复前的执行者写回结果
+     * @param investigation 研究任务使用的持仓对比和制度证据，普通对话时为 {@code null}
+     * @param trace 提交请求的父链路信息，用于将后台执行关联到原请求
      */
     record Job(UUID id, UUID thread, Identity who, Request input, Plan plan, Plan mounted, int attempt, int resumeEpoch,
                Investigation investigation, RunObservation.Parent trace) {
@@ -407,12 +472,20 @@ public class PlatformStore {
 
     /**
      * 供任务查询和 A2A 响应使用的运行状态与答复。
+     *
+     * @param runId 当前查询的任务编号
+     * @param threadId 该任务所属的会话编号
+     * @param status 任务当前的执行状态，例如 {@code QUEUED} 表示排队中，{@code RUNNING} 表示执行中
+     * @param text 任务保存的答复正文，尚无答复时为 {@code null}
      */
     public record State(UUID runId, UUID threadId, String status, String text) {
     }
 
     /**
      * 一条带递增游标的持久化事件，用于断线后的增量回放。
+     *
+     * @param id 事件序号，断线重连时使用最后收到的序号获取后续事件
+     * @param event 已解析的 JSON 事件，包含事件类型及对应数据
      */
     public record Frame(long id, JsonNode event) {
     }

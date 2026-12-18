@@ -41,6 +41,11 @@ public final class PlatformInput {
 
     /**
      * 由前端声明的控件契约，限定模型可填写的控件类型和候选值。
+     *
+     * @param id 本次请求内唯一的控件标识，用于生成模型可调用的工具名
+     * @param kind 控件类型，例如 {@code line} 表示折线图，{@code select} 表示选择框
+     * @param label 控件的默认标题，模型未提供标题时使用
+     * @param choices 允许模型选择的候选值，最多 30 项，选择框必须至少提供一项
      */
     record Widget(String id, String kind, String label, List<String> choices) {
         Widget {
@@ -59,10 +64,23 @@ public final class PlatformInput {
 
     /**
      * 归一化后的助手请求，包含会话、问题和本次允许使用的文档与工作流。
+     *
+     * @param threadId 要继续对话的会话编号，未传时由服务端创建新会话
+     * @param runId 本次任务的幂等标识，未传时由服务端生成，重试同一请求时应沿用原编号
+     * @param question 用户本轮提出的问题，不能为空白，最长 3000 个字符
+     * @param workflow 要执行的工作流标识，未指定时由单个智能体回答
+     * @param agent 单智能体模式下使用的智能体标识，未指定时根据研究对象和问题选择
+     * @param documents 允许从中检索相关片段的文档编号，最多 4 个
+     * @param controls 前端声明的可更新控件，最多 12 个，控件标识不能重复
+     * @param intentOverride 本轮用于替换默认意图识别规则的意图树
+     * @param snapshotId 供本轮分析工具读取的持仓快照编号
+     * @param focus 新建研究会话时指定的两份报告和证券，后续追问沿用会话中的研究对象
      */
     public record Request(UUID threadId, UUID runId, String question, String workflow, String agent, List<UUID> documents,
                    List<Widget> controls, JsonNode intentOverride, UUID snapshotId,
                    @JsonInclude(JsonInclude.Include.NON_NULL) Focus focus) {
+
+
         public Request(UUID threadId, UUID runId, String question, String workflow, String agent, List<UUID> documents,
             List<Widget> controls, JsonNode intentOverride, UUID snapshotId) {
             this(threadId, runId, question, workflow, agent, documents, controls, intentOverride, snapshotId, null);

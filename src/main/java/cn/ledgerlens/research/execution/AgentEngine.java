@@ -127,6 +127,7 @@ public class AgentEngine {
 
         Output output(UUID id, String modelName, long transcriptEntries) {
             synchronized (resultLock) {
+                // used以使用的tools
                 if (used.isEmpty()) {
                     throw new IllegalStateException("MODEL_DID_NOT_CALL_TOOL");
                 }

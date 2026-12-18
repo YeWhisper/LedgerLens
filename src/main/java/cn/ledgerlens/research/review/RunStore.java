@@ -71,6 +71,8 @@ public class RunStore {
         var run = ResearchRun.queued(actor, key, digest, snapshot, question);
         mapper.insert(run);
         event(run.getId(), "SUBMITTED", actor.subject(), "");
+
+        // 通知队列
         signals.queued(RunSignals.Queue.RESEARCH);
         return new Ticket(run.getId(), false);
     }

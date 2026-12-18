@@ -64,7 +64,12 @@ public class GatewayController {
         this.research = research;
     }
 
-    /** 预览请求只接受报告定位信息和检索问题，不触发外部推理或创建对话。 */
+    /**
+     * 预览请求只接受报告定位信息和检索问题，不触发外部推理或创建对话。
+     *
+     * @param focus 要比较的本期报告、基准报告和证券代码
+     * @param question 用于检索相关制度条款的用户问题，最长 3000 个字符
+     */
     record Preview(Focus focus, String question) {
     }
 

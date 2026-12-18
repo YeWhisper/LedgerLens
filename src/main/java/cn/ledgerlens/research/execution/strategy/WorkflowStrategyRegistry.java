@@ -14,7 +14,7 @@ public final class WorkflowStrategyRegistry {
 
     public WorkflowStrategyRegistry(List<WorkflowStrategy> candidates) {
         var registered = new EnumMap<Workflow, WorkflowStrategy>(Workflow.class);
-        for (var strategy : candidates) {
+        for (WorkflowStrategy strategy : candidates) {
             Workflow workflow = strategy.workflow();
             if (registered.putIfAbsent(workflow, strategy) != null) {
                 throw new IllegalStateException("Duplicate research strategy: " + workflow);

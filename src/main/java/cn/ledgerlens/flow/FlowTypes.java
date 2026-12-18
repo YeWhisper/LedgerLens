@@ -81,6 +81,10 @@ public final class FlowTypes {
 
     /**
      * 保存经校验的编排策略、节点及轮数，供运行和恢复共用。
+     *
+     * @param strategy 决定节点的执行顺序、并行关系或委派规则
+     * @param nodes 运营端声明的节点列表，串行时按此顺序执行，并行时按此顺序汇总
+     * @param rounds 最大执行轮数，单轮策略固定为 1
      */
     public record Plan(Strategy strategy, List<Node> nodes, int rounds) {
         public Plan {
@@ -102,31 +106,42 @@ public final class FlowTypes {
                 .contains(strategy) && rounds != 1) {
                 throw new IllegalArgumentException("This strategy accepts one round");
             }
-            Map<String, Node> remaining = new LinkedHashMap<>();
+            Set<String> names = new HashSet<>();
             for (Node n : nodes) {
-                if (remaining.put(n.id(), n) != null) {
+                if (!names.add(n.id())) {
                     throw new IllegalArgumentException("Duplicate node id: " + n.id());
                 }
                 if (strategy != Strategy.GRAPH && !n.dependsOn().isEmpty()) {
                     throw new IllegalArgumentException("dependsOn requires GRAPH");
                 }
             }
-            // 一次 Kahn 消元同时识别循环和不存在的依赖；拒绝的图不会占用数据库租约。
+            if (strategy == Strategy.GRAPH) {
+                // 入队前拒绝缺失依赖和环，建图时也按相同规则划分并行步骤。
+                dependencyLayers(nodes);
+            }
+        }
+
+        /**
+         * 按依赖分层，同一层内保持配置顺序。整层结束后才能进入下一层，
+         * 保证新旧编排器使用相同的 layer-N 检查点和汇总顺序。
+         *
+         * @param nodes 计划中的节点，允许后继先于前驱声明
+         * @return 每层可同时执行的节点
+         */
+        public static List<List<Node>> dependencyLayers(List<Node> nodes) {
+            List<List<Node>> layers = new ArrayList<>();
+            List<Node> remaining = new ArrayList<>(nodes);
             Set<String> done = new HashSet<>();
             while (!remaining.isEmpty()) {
-                int before = remaining.size();
-                var pending = remaining.values().iterator();
-                while (pending.hasNext()) {
-                    Node node = pending.next();
-                    if (done.containsAll(node.dependsOn())) {
-                        done.add(node.id());
-                        pending.remove();
-                    }
-                }
-                if (remaining.size() == before) {
+                List<Node> ready = remaining.stream().filter(n -> done.containsAll(n.dependsOn())).toList();
+                if (ready.isEmpty()) {
                     throw new IllegalArgumentException("Missing dependency or cycle");
                 }
+                layers.add(ready);
+                ready.forEach(node -> done.add(node.id()));
+                remaining.removeAll(ready);
             }
+            return List.copyOf(layers);
         }
     }
 

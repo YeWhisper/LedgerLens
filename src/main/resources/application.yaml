@@ -1,4 +1,4 @@
-spring:
+  spring:
   config:
     import: "optional:file:./config/deepseek/application.yaml"
   reactor.context-propagation: auto
@@ -46,6 +46,9 @@ management:
     show-details: never
 logging.level.io.agentscope: OFF
 ledger:
+  flow:
+    # 关闭后，正式任务和运营试跑都使用原来的 StrategyRunner。
+    graph-enabled: ${LEDGER_FLOW_GRAPH_ENABLED:true}
   # 三项可独立开启。默认沿用数据库轮询、原有记忆读取和队列配额。
   redis:
     # 投研队列、网关队列和 SSE 共用提交后通知，漏收时约每两秒查库补偿。

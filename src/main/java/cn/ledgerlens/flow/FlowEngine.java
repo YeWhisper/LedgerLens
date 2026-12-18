@@ -1,5 +1,6 @@
 package cn.ledgerlens.flow;
 
+import cn.ledgerlens.flow.graph.WorkflowGraph;
 import cn.ledgerlens.observability.TraceTasks;
 import cn.ledgerlens.observability.FailureLog;
 import org.springframework.scheduling.concurrent.CustomizableThreadFactory;
@@ -21,6 +22,8 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
@@ -35,6 +38,7 @@ import static cn.ledgerlens.flow.FlowTypes.*;
 @Service
 public class FlowEngine implements AutoCloseable {
     private final FlowStore store;
+    private final boolean graphEnabled;
     private final List<Interceptor> interceptors;
     private final List<Resource> resources;
     private final ScheduledThreadPoolExecutor leases = new ScheduledThreadPoolExecutor(1,
@@ -50,8 +54,15 @@ public class FlowEngine implements AutoCloseable {
     private final ThreadLocal<UUID> invoking = new ThreadLocal<>();
 
     public FlowEngine(FlowStore store, List<Interceptor> interceptors, List<Resource> resources) {
+        this(store, interceptors, resources, true);
+    }
+
+    @Autowired
+    public FlowEngine(FlowStore store, List<Interceptor> interceptors, List<Resource> resources,
+        @Value("${ledger.flow.graph-enabled:true}") boolean graphEnabled) {
         leases.setRemoveOnCancelPolicy(true);
         this.store = store;
+        this.graphEnabled = graphEnabled;
         this.interceptors = interceptors;
         this.resources = resources;
     }
@@ -88,42 +99,7 @@ public class FlowEngine implements AutoCloseable {
                 }
                 notify(Hook.AFTER_MOUNT, c, "");
                 notify(Hook.BEFORE_STRATEGY, c, lease.plan().strategy().name());
-                var ordinal = new AtomicInteger();
-                var runner = new StrategyRunner(lease.plan(), (step, round, nodes, inputs, choices) -> {
-                    store.startStep(c, token, step, ordinal.incrementAndGet(), nodes);
-                    notify(Hook.BEFORE_STEP, c, step);
-                    var resultMap = StrategyRunner.invoke(nodes, workers, node -> {
-                        Reply cached = store.beginNode(c, token, step, node);
-                        if (cached != null) {
-                            return cached;
-                        }
-                        var call = new Call(c, node, step, round, inputs.get(node.id()), choices, hint(c, step));
-                        notify(Hook.BEFORE_AGENT, c, node.id());
-                        UUID prior = invoking.get();
-                        invoking.set(token);
-                        try {
-                            Reply reply = Objects.requireNonNull(invoker.invoke(call), "Missing agent reply");
-                            // 委派必须在写 checkpoint 前验证，否则一次错误会在每次恢复时命中同一错误结果。
-                            if (!choices.isEmpty() && !(reply.done() && lease.plan()
-                                .strategy() == Strategy.SUPERVISOR) && !choices.contains(reply.next())) {
-                                throw new IllegalArgumentException("Invalid routing decision");
-                            }
-                            store.endNode(c, token, step, node, reply);
-                            notify(Hook.AFTER_AGENT, c, node.id());
-                            return reply;
-                        } finally {
-                            if (prior == null) {
-                                invoking.remove();
-                            } else {
-                                invoking.set(prior);
-                            }
-                        }
-                    });
-                    store.endStep(c, token, step);
-                    notify(Hook.AFTER_STEP, c, step);
-                    return resultMap;
-                });
-                result = runner.run();
+                result = run(lease.plan(), new LiveExecution(c, lease, invoker));
                 notify(Hook.AFTER_STRATEGY, c, lease.plan().strategy().name());
             }
             notify(Hook.AFTER_RUN, c, result.status());
@@ -171,10 +147,80 @@ public class FlowEngine implements AutoCloseable {
         store.control(id, tenant, user, true);
     }
 
-    /** 同样的策略执行器在内存中运行；运营试跑传入无副作用的 Invoker。 */
+    /** 运营试跑使用同一套编排规则，传入的模拟调用不读写正式检查点。 */
     public Result preview(Plan plan, Invoker invoker, Context context) {
-        return new StrategyRunner(plan, (step, round, nodes, inputs, choices) -> StrategyRunner.invoke(nodes, workers,
-            n -> invoker.invoke(new Call(context, n, step, round, inputs.get(n.id()), choices, "试跑 " + step)))).run();
+        return run(plan, (step, round, node, upstream, choices) ->
+            invoker.invoke(new Call(context, node, step, round, upstream, choices, "试跑 " + step)));
+    }
+
+    /** 每次运行只选择一个编排器。失败时交给原有重试流程，避免切换引擎后重复调用工具。 */
+    private Result run(Plan plan, WorkflowExecution execution) {
+        if (graphEnabled) {
+            return WorkflowGraph.run(plan, execution, task -> workers.execute(TraceTasks.capture(task)));
+        }
+        return new StrategyRunner(plan, (step, round, nodes, inputs, choices) -> {
+            execution.start(step, nodes);
+            var replies = StrategyRunner.invoke(nodes, workers,
+                node -> execution.invoke(step, round, node, inputs.get(node.id()), choices));
+            execution.finish(step);
+            return replies;
+        }).run();
+    }
+
+    /** 一次正式运行独享的租约与步骤序号，供两种编排器共用。 */
+    private final class LiveExecution implements WorkflowExecution {
+        private final Context context;
+        private final FlowStore.Lease lease;
+        private final Invoker invoker;
+        private final AtomicInteger ordinal = new AtomicInteger();
+
+        LiveExecution(Context context, FlowStore.Lease lease, Invoker invoker) {
+            this.context = context;
+            this.lease = lease;
+            this.invoker = invoker;
+        }
+
+        @Override
+        public void start(String step, List<Node> nodes) {
+            store.startStep(context, lease.token(), step, ordinal.incrementAndGet(), nodes);
+            FlowEngine.this.notify(Hook.BEFORE_STEP, context, step);
+        }
+
+        @Override
+        public Reply invoke(String step, int round, Node node, Map<String, String> upstream, List<String> choices) {
+            UUID token = lease.token();
+            Reply cached = store.beginNode(context, token, step, node);
+            if (cached != null) {
+                return cached;
+            }
+            var call = new Call(context, node, step, round, upstream, choices, hint(context, step));
+            FlowEngine.this.notify(Hook.BEFORE_AGENT, context, node.id());
+            UUID prior = invoking.get();
+            invoking.set(token);
+            try {
+                Reply reply = Objects.requireNonNull(invoker.invoke(call), "Missing agent reply");
+                // 写入检查点前校验委派目标，避免恢复时重复使用非法决定。
+                boolean completed = reply.done() && lease.plan().strategy() == Strategy.SUPERVISOR;
+                if (!choices.isEmpty() && !completed && !choices.contains(reply.next())) {
+                    throw new IllegalArgumentException("Invalid routing decision");
+                }
+                store.endNode(context, token, step, node, reply);
+                FlowEngine.this.notify(Hook.AFTER_AGENT, context, node.id());
+                return reply;
+            } finally {
+                if (prior == null) {
+                    invoking.remove();
+                } else {
+                    invoking.set(prior);
+                }
+            }
+        }
+
+        @Override
+        public void finish(String step) {
+            store.endStep(context, lease.token(), step);
+            FlowEngine.this.notify(Hook.AFTER_STEP, context, step);
+        }
     }
 
     private String hint(Context c, String step) {

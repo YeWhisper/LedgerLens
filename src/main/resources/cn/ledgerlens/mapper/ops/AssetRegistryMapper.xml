@@ -11,16 +11,36 @@
                OR c.body->>'policyRef' IN (#{previousRef}, #{currentRef}))
     </select>
 
-    <select id="published" resultType="cn.ledgerlens.ops.asset.AssetRegistryMapper$PublishedRow">
+    <sql id="hasRelease">
+        EXISTS (
+            SELECT 1 FROM ops_release r
+            WHERE (r.tenant, r.kind, r.name) = (a.tenant, a.kind, a.name)
+        )
+    </sql>
+
+    <sql id="publishedRows">
         SELECT a.name, s.body AS stable_body, c.body AS candidate_body, a.rollout
         FROM ops_asset a
         LEFT JOIN ops_version s ON (s.tenant, s.kind, s.name, s.version) = (a.tenant, a.kind, a.name, a.stable)
         LEFT JOIN ops_version c ON (c.tenant, c.kind, c.name, c.version) = (a.tenant, a.kind, a.name, a.candidate)
         WHERE a.tenant = #{tenant} AND a.kind = #{kind}
-          AND (a.stable IS NOT NULL OR a.candidate IS NOT NULL OR EXISTS (
-              SELECT 1 FROM ops_release r
-              WHERE (r.tenant, r.kind, r.name) = (a.tenant, a.kind, a.name)
-          ))
+          AND (a.stable IS NOT NULL OR a.candidate IS NOT NULL OR <include refid="hasRelease"/>)
+    </sql>
+
+    <select id="published" resultType="cn.ledgerlens.ops.asset.AssetRegistryMapper$PublishedRow">
+        <include refid="publishedRows"/>
         ORDER BY a.name
+    </select>
+
+    <select id="publishedOne" resultType="cn.ledgerlens.ops.asset.AssetRegistryMapper$PublishedRow">
+        <include refid="publishedRows"/>
+        AND a.name = #{name}
+    </select>
+
+    <select id="disabledNames" resultType="java.lang.String">
+        SELECT a.name
+        FROM ops_asset a
+        WHERE a.tenant = #{tenant} AND a.kind = #{kind}
+          AND a.stable IS NULL AND a.candidate IS NULL AND <include refid="hasRelease"/>
     </select>
 </mapper>

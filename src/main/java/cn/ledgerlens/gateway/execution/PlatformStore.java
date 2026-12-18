@@ -101,7 +101,7 @@ public class PlatformStore {
         if (replay.isPresent()) {
             return replay.get();
         }
-
+        // 获取有没有先前的任务
         var prior = input.threadId() == null ? null : previousInvestigation(who, input.threadId());
         var focus = prior == null ? input.focus() : prior.focus();
 
@@ -120,6 +120,7 @@ public class PlatformStore {
                     1);
         } else {
             // 有工作流，使用工作流计划
+            // assets.active 获取ops的版本配置，如果不存在则抛出异常
             var spec =
                 assets.active(who.tenant(), "WORKFLOW", input.workflow(), who.user()).orElseThrow(Problem::missing);
             plan = mapper.convertValue(spec, Plan.class);
@@ -128,9 +129,11 @@ public class PlatformStore {
         checkAgents(who, plan);
         Plan mounted = null;
         if (focus == null && plan.strategy() == Strategy.ONE_AGENT) {
+            // 获取挂载的工作流
             var ref = assets.active(who.tenant(), "AGENT", plan.nodes().get(0).agent(), who.user())
                 .map(v -> v.path("mountedWorkflow").asText("")).orElse("");
             if (!ref.isBlank()) {
+                // 获取挂载的工作流配置
                 var spec = assets.active(who.tenant(), "WORKFLOW", ref, who.user()).orElseThrow(Problem::missing);
                 mounted = mapper.convertValue(spec, Plan.class);
                 checkAgents(who, mounted);

@@ -25,6 +25,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-redis</artifactId>
         </dependency>
+        <!-- 运营配置保存在实例内，Redis 只负责转发发布失效通知。 -->
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+        </dependency>
          <!-- micrometer-registry-prometheus 是 Micrometer 框架的一个模块，
          作用是将你的 JVM 应用（如 Spring Boot 应用）产生的监控指标，以 Prometheus 能理解的格式暴露出来 -->
         <dependency>

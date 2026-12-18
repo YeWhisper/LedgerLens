@@ -1,4 +1,4 @@
-  spring:
+spring:
   config:
     import: "optional:file:./config/deepseek/application.yaml"
   reactor.context-propagation: auto
@@ -46,6 +46,10 @@ management:
     show-details: never
 logging.level.io.agentscope: OFF
 ledger:
+  ops:
+    # Redis 只广播失效事件。本地缓存未单独指定时沿用原来的 Redis 开关，默认直查数据库。
+    redis-enabled: ${LEDGER_OPS_REDIS_ENABLED:false}
+    local-cache-enabled: ${LEDGER_OPS_LOCAL_CACHE_ENABLED:${ledger.ops.redis-enabled}}
   flow:
     # 关闭后，正式任务和运营试跑都使用原来的 StrategyRunner。
     graph-enabled: ${LEDGER_FLOW_GRAPH_ENABLED:true}

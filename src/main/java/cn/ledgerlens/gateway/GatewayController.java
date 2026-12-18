@@ -8,10 +8,19 @@ import cn.ledgerlens.research.HoldingChanges.Focus;
 import cn.ledgerlens.security.Identity;
 import cn.ledgerlens.shared.InputPrivacy;
 import cn.ledgerlens.shared.Problem;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.codec.ServerSentEvent;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.web.bind.annotation.*;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -22,23 +31,6 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
-import org.springframework.http.codec.ServerSentEvent;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.ResponseStatus;
-import org.springframework.web.bind.annotation.RestController;
-import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
-import reactor.core.scheduler.Schedulers;
 
 import static cn.ledgerlens.gateway.execution.PlatformInput.Request;
 
@@ -81,13 +73,21 @@ public class GatewayController {
         return research.investigate(Identity.from(auth), body.focus(), InputPrivacy.redact(body.question(), 3000), null);
     }
 
+    /**
+     * 提交研究请求，返回运行状态或暂存凭证。
+     * @param auth 身份验证
+     * @param body 请求体
+     * @param waitSeconds 等待秒数
+     * @return 运行状态或暂存凭证
+     * @throws InterruptedException 如果等待中断
+     */
     @PostMapping("/runs")
     ResponseEntity<?> submit(JwtAuthenticationToken auth, @RequestBody Request body,
         @RequestParam(defaultValue = "0") int waitSeconds) throws InterruptedException {
         if (waitSeconds < 0 || waitSeconds > 20) {
             throw Problem.bad("WAIT_RANGE");
         }
-        var who = Identity.from(auth);
+        Identity who = Identity.from(auth);
         var ticket = store.submit(who, body);
         var location = java.net.URI.create("/v2/runs/" + ticket.runId());
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(waitSeconds);

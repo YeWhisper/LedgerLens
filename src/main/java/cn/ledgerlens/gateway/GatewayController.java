@@ -6,6 +6,7 @@ import cn.ledgerlens.gateway.execution.PlatformStore;
 import cn.ledgerlens.intelligence.context.PolicyResearch;
 import cn.ledgerlens.research.HoldingChanges.Focus;
 import cn.ledgerlens.security.Identity;
+import cn.ledgerlens.security.SessionValidity;
 import cn.ledgerlens.shared.InputPrivacy;
 import cn.ledgerlens.shared.Problem;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -45,11 +46,14 @@ import static cn.ledgerlens.gateway.execution.PlatformInput.Request;
 public class GatewayController {
     private final PlatformStore store;
     private final RunSignals signals;
+    private final SessionValidity sessions;
     private final PolicyResearch research;
     private final ObjectMapper json;
     private final Semaphore clients = new Semaphore(96);
 
-    GatewayController(PlatformStore store, ObjectMapper json, PolicyResearch research, RunSignals signals) {
+    GatewayController(PlatformStore store, ObjectMapper json, PolicyResearch research, RunSignals signals,
+        SessionValidity sessions) {
+        this.sessions = sessions;
         this.signals = signals;
         this.store = store;
         this.json = json;
@@ -195,6 +199,10 @@ public class GatewayController {
                     if (!watch.due()) {
                         return Flux.<PlatformStore.Frame>empty();
                     }
+                    if (!sessions.active(auth.getToken())) {
+                        finished.set(true);
+                        return Flux.empty();
+                    }
                     var state = store.state(who, id);
                     var page = store.frames(id, cursor.get());
                     if (!page.isEmpty()) {
@@ -206,6 +214,8 @@ public class GatewayController {
                     return Flux.fromIterable(page);
                 }).subscribeOn(Schedulers.boundedElastic())
                 .repeatWhen(done -> done.delayElements(Duration.ofMillis(200)).takeWhile(n -> !finished.get()))
+                // 慢客户端可能仍在消费上一页，发送每帧前都要看到其他实例已提交的撤销。
+                .takeWhile(frame -> sessions.active(auth.getToken()))
                 .takeUntil(f -> Set.of("RUN_FINISHED", "RUN_ERROR").contains(f.event().path("type").asText()))
                 .map(f -> {
                     cursor.set(f.id());

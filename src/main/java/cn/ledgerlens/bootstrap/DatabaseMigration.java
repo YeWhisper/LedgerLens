@@ -31,7 +31,10 @@ public final class DatabaseMigration {
             connection.setAutoCommit(false);
             try {
                 sql.execute("GRANT USAGE ON SCHEMA public TO " + grantee);
-                sql.execute("GRANT SELECT, INSERT, UPDATE(failures,locked_until) ON public.workbench_account TO " + grantee);
+                sql.execute("GRANT SELECT, INSERT, UPDATE(failures,locked_until,password_hash) ON public.workbench_account TO " + grantee);
+                sql.execute("GRANT SELECT, INSERT, DELETE ON public.workbench_application, public.workbench_session TO " + grantee);
+                sql.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON public.workbench_request_limit TO " + grantee);
+                sql.execute("GRANT INSERT ON public.workbench_account_event TO " + grantee);
                 sql.execute("GRANT SELECT,INSERT ON public.snapshot,public.run_event,public.research_run TO " + grantee);
                 sql.execute(
                     "GRANT UPDATE(status,attempts,available_at,lease_until,result) ON public.research_run TO " + grantee);

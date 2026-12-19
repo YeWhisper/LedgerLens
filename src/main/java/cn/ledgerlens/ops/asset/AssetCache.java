@@ -5,15 +5,11 @@ import cn.ledgerlens.shared.Problem;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Expiry;
-import java.time.Duration;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.function.Supplier;
 import org.springframework.http.HttpStatus;
+
+import java.time.Duration;
+import java.util.concurrent.*;
+import java.util.function.Supplier;
 
 /**
  * 按租户和资产类型合并并发查询。Caffeine 保存已加载的配置，
@@ -25,9 +21,9 @@ final class AssetCache {
     private static final long WAIT_NANOS = TimeUnit.SECONDS.toNanos(3);
     private final ConcurrentHashMap<Key, CompletableFuture<Batch>> loading = new ConcurrentHashMap<>();
     private final Cache<Key, Batch> cache = Caffeine.newBuilder()
-        .maximumWeight(MAX_WEIGHT)
-        .weigher((Key key, Batch batch) -> weight(batch))
-        .expireAfter(Expiry.writing((Key key, Batch batch) -> remainingTtl(batch)))
+        .maximumWeight(MAX_WEIGHT) // 最大容量
+        .weigher((Key key, Batch batch) -> weight(batch)) // 权重计算
+        .expireAfter(Expiry.writing((Key key, Batch batch) -> remainingTtl(batch))) // 过期时间
         .build();
 
     /**
@@ -41,15 +37,18 @@ final class AssetCache {
      */
     Batch get(String tenant, String kind, Supplier<Batch> query) {
         Key key = new Key(tenant, kind);
+        // 到期
         long deadline = System.nanoTime() + WAIT_NANOS;
         while (true) {
             Batch hit = cache.getIfPresent(key);
             if (hit != null) {
                 return hit;
             }
+            // 没有缓存 构建一个completableFuture任务 放到loading
             var mine = new CompletableFuture<Batch>();
             var running = loading.putIfAbsent(key, mine);
             if (running == null) {
+                // 第一次返回 loading 需要刷新就是去获取数据库内容并写回缓存
                 refresh(key, mine, query);
                 running = mine;
             }
@@ -66,9 +65,10 @@ final class AssetCache {
 
     private void refresh(Key key, CompletableFuture<Batch> mine, Supplier<Batch> query) {
         try {
-            // 首次检查和注册之间，上一批请求可能已经完成了加载。
+            // 首次检查，上一批请求可能已经完成了加载。
             Batch hit = cache.getIfPresent(key);
             Batch result = hit == null ? query.get() : hit;
+            // loading 如果有key 就会执行
             loading.computeIfPresent(key, (k, current) -> {
                 // 失效后可能已有另一批请求接手，迟到的旧查询不能写回或移除新任务。
                 if (current != mine) {
@@ -115,7 +115,7 @@ final class AssetCache {
         }
     }
 
-    /** 每批至少占一个单位，大配置按字符数向上取整。权重按原文估算，仅用于淘汰。 */
+    /** 每批至少占一个单位，大配置按字符数向上取整。权重按原文估算，仅用于淘汰。 最大容量 256 最小为 1 */
     private static int weight(Batch batch) {
         long units = (batch.characters() + CHARS_PER_UNIT - 1) / CHARS_PER_UNIT;
         return (int) Math.max(1, Math.min(units, MAX_WEIGHT + 1));

@@ -14,7 +14,9 @@
     <select id="enabledAccount" resultType="cn.ledgerlens.security.login.AccountMapper$Account">
         SELECT username AS name, tenant_id AS tenant, role_name AS role, password_hash AS hash
         FROM workbench_account
-        WHERE username = #{username} AND enabled AND (locked_until IS NULL OR locked_until &lt;= now())
+        WHERE username = COALESCE(
+            (SELECT username FROM workbench_account WHERE username = #{username}), #{normalized}
+        ) AND enabled AND (locked_until IS NULL OR locked_until &lt;= now())
     </select>
 
     <update id="failed">
@@ -30,4 +32,59 @@
         WHERE username = #{username} AND password_hash = #{hash} AND tenant_id = #{tenant}
             AND role_name = #{role} AND enabled AND (locked_until IS NULL OR locked_until &lt;= now())
     </update>
+
+    <insert id="openSession">
+        INSERT INTO workbench_session (session_id, username, role_name, expires_at)
+        VALUES (#{id}, #{account.name}, #{account.role}, #{expiresAt})
+    </insert>
+
+    <select id="activeSession" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM workbench_session s JOIN workbench_account a USING (username, role_name)
+            WHERE s.session_id = #{id} AND s.expires_at > now() AND a.enabled
+                AND a.username = #{username} AND a.tenant_id = #{tenant}
+        )
+    </select>
+
+    <delete id="revoke">
+        DELETE FROM workbench_session WHERE username = #{username}
+        <if test="id != null">AND session_id = #{id}</if>
+    </delete>
+
+    <update id="changePassword">
+        UPDATE workbench_account SET password_hash = #{hash}, failures = 0, locked_until = NULL
+        WHERE username = #{account.name} AND tenant_id = #{account.tenant} AND password_hash = #{account.hash}
+            AND enabled AND (locked_until IS NULL OR locked_until &lt;= now())
+    </update>
+
+    <insert id="acquire">
+        INSERT INTO workbench_request_limit AS r (source_key) VALUES (#{key})
+        ON CONFLICT (source_key) DO UPDATE SET
+            attempts = CASE WHEN r.started_at &lt;= now() - INTERVAL '1 minute' THEN 1 ELSE r.attempts + 1 END,
+            started_at = CASE WHEN r.started_at &lt;= now() - INTERVAL '1 minute' THEN now() ELSE r.started_at END
+        WHERE r.attempts &lt; #{limit} OR r.started_at &lt;= now() - INTERVAL '1 minute'
+    </insert>
+
+    <delete id="purgeExpired">
+        WITH sessions AS (
+            DELETE FROM workbench_session WHERE session_id IN (
+                SELECT session_id FROM workbench_session WHERE expires_at &lt;= now() ORDER BY expires_at LIMIT 1000
+            )
+        ), limits AS (
+            DELETE FROM workbench_request_limit WHERE source_key IN (
+                SELECT source_key FROM workbench_request_limit
+                WHERE started_at &lt; now() - INTERVAL '2 minutes' LIMIT 5000 FOR UPDATE SKIP LOCKED
+            )
+        )
+        DELETE FROM workbench_application WHERE application_id IN (
+            SELECT application_id FROM workbench_application
+            WHERE submitted_at &lt;= now() - INTERVAL '7 days' ORDER BY submitted_at LIMIT 1000
+        )
+    </delete>
+
+    <insert id="audit">
+        INSERT INTO workbench_account_event (event_id, trace_id, tenant_id, actor, action, username, application_id, role_name)
+        VALUES (#{event.id}, #{event.traceId}, #{event.tenant}, #{event.actor}, #{event.action},
+                #{event.username}, #{event.applicationId}, #{event.role})
+    </insert>
 </mapper>

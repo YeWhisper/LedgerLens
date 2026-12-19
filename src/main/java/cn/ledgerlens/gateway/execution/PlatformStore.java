@@ -121,8 +121,8 @@ public class PlatformStore {
         } else {
             // 有工作流，使用工作流计划
             // assets.active 获取ops的版本配置，如果不存在则抛出异常
-            var spec =
-                assets.active(who.tenant(), "WORKFLOW", input.workflow(), who.user()).orElseThrow(Problem::missing);
+            Optional<JsonNode> spec = assets.active(who.tenant(), "WORKFLOW", input.workflow(), who.user()).orElseThrow(Problem::missing)
+                .asOptional();
             plan = mapper.convertValue(spec, Plan.class);
         }
         // 检查代理

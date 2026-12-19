@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.ledgerlens.security.login.RegistrationMapper">
+    <insert id="submit">
+        INSERT INTO workbench_application (application_id, tenant_id, username, full_name, password_hash)
+        VALUES (#{id}, #{tenant}, #{username}, #{fullName}, #{hash})
+        ON CONFLICT (username) DO NOTHING
+    </insert>
+
+    <delete id="discardDuplicate">
+        DELETE FROM workbench_application p WHERE p.application_id = #{id}
+            AND EXISTS (SELECT 1 FROM workbench_account a WHERE lower(a.username) = p.username)
+    </delete>
+
+    <select id="pending" resultType="cn.ledgerlens.security.login.RegistrationMapper$Application">
+        SELECT application_id AS id, username, full_name, submitted_at
+        FROM workbench_application
+        WHERE tenant_id = #{tenant} AND submitted_at > now() - INTERVAL '7 days'
+        <if test="username != null">AND username = #{username}</if>
+        ORDER BY submitted_at, application_id LIMIT 50
+    </select>
+
+    <sql id="removePending">
+        DELETE FROM workbench_application
+        WHERE tenant_id = #{tenant} AND application_id = #{id} AND submitted_at > now() - INTERVAL '7 days'
+    </sql>
+
+    <select id="approve" resultType="string" affectData="true" flushCache="true" useCache="false">
+        WITH approved AS (
+            <include refid="removePending"/> RETURNING username, tenant_id, password_hash
+        )
+        INSERT INTO workbench_account (username, tenant_id, password_hash, role_name)
+        SELECT username, tenant_id, password_hash, #{role} FROM approved
+        ON CONFLICT (username) DO NOTHING
+        RETURNING username
+    </select>
+
+    <select id="discard" resultType="string" affectData="true" flushCache="true" useCache="false">
+        <include refid="removePending"/> RETURNING username
+    </select>
+</mapper>

@@ -32,6 +32,14 @@ public class AssetRegistry {
         this.cache = cached ? new AssetCache() : null;
     }
 
+    /**
+     * 返回范围 0..99 的哈希值，用于灰度发布。
+     * @param tenant
+     * @param type
+     * @param key
+     * @param user
+     * @return
+     */
     static int bucket(String tenant, String type, String key, String user) {
         try {
             byte[] d = MessageDigest.getInstance("SHA-256")
@@ -52,16 +60,18 @@ public class AssetRegistry {
      * @return 独立的配置副本，未发布或已下线时为空
      */
     public Optional<JsonNode> active(String tenant, String type, String key, String subject) {
+        // 先检查试跑草稿
         Overlay override = overlay(tenant, type);
         if (override != null && override.name().equals(key)) {
             return Optional.of(override.body().deepCopy());
         }
         if (cache == null) {
-            var row = mapper.publishedOne(tenant, type, key);
+            AssetRegistryMapper.PublishedRow row = mapper.publishedOne(tenant, type, key);
             if (row == null) {
                 return Optional.empty();
             }
             // 直查只解析命中的版本。新建的 JSON 树不与其他请求共享，无需再复制。
+            // 是否是灰度发布
             boolean canary = row.candidateBody() != null && inRollout(tenant, type, key, subject, row.rollout());
             return Optional.ofNullable(parse(canary ? row.candidateBody() : row.stableBody()));
         }
@@ -172,6 +182,7 @@ public class AssetRegistry {
         long began = System.nanoTime();
         var entries = new LinkedHashMap<String, Entry>();
         var disabled = new HashSet<String>();
+        // 统计名称和 JSON 内容的字符数
         long characters = 0;
         for (var row : mapper.published(tenant, kind)) {
             if (row.stableBody() == null && row.candidateBody() == null) {

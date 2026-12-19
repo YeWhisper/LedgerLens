@@ -1,5 +1,6 @@
 package cn.ledgerlens.security.http;
 
+import cn.ledgerlens.security.login.AccountMapper;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.jwk.RSAKey;
 import org.springframework.beans.factory.annotation.Value;
@@ -13,6 +14,7 @@ import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
+import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtValidators;
@@ -49,14 +51,16 @@ class SecurityConfig {
             http.securityMatcher("/v1/runs/**", "/v1/reviews", "/v1/snapshots/**", "/v1/ops/**", "/v1/flows/**",
                 "/v2/runs/**", "/v2/threads/**", "/v2/documents/**", "/v2/messages", "/v2/text", "/v2/peers/**",
                 "/v2/a2a/**", "/v2/ag-ui/**", "/.well-known/agent-card.json",
-                "/review/config", "/v1/session", "/v1/session/login", "/actuator/prometheus");
+                "/review/config", "/v1/session", "/v1/session/login", "/v1/session/register",
+                "/v1/session/logout", "/v1/session/password", "/actuator/prometheus");
         }
         return http.csrf(csrf -> csrf.disable())
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS)).authorizeHttpRequests(
                 a -> a.dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC,
                         jakarta.servlet.DispatcherType.ERROR).permitAll()
                     .requestMatchers(HttpMethod.GET, "/review/config", "/.well-known/agent-card.json")
-                    .permitAll().requestMatchers(HttpMethod.POST, "/v1/session/login").permitAll()
+                    .permitAll().requestMatchers(HttpMethod.POST, "/v1/session/login", "/v1/session/register").permitAll()
+                    .requestMatchers(HttpMethod.POST, "/v1/session/logout", "/v1/session/password").authenticated()
                     // 运营账号也需要读取自己的身份，以进入配置运营页。
                     .requestMatchers(HttpMethod.GET, "/v1/session").hasAnyAuthority("SCOPE_research", "SCOPE_review", "SCOPE_ops")
                     .requestMatchers("/v1/ops/**", "/actuator/prometheus").hasAuthority("SCOPE_ops")
@@ -94,9 +98,17 @@ class SecurityConfig {
 
     @Bean(name = "ledgerJwtDecoder")
     @Profile("accounts")
-    JwtDecoder accountDecoder(RSAKey key, @Value("${ledger.issuer}") String issuer,
+    JwtDecoder accountDecoder(RSAKey key, AccountMapper accounts, @Value("${ledger.issuer}") String issuer,
         @Value("${ledger.audience}") String audience) throws JOSEException {
-        return validate(NimbusJwtDecoder.withPublicKey(key.toRSAPublicKey()).build(), issuer, audience);
+        JwtDecoder signed = validate(NimbusJwtDecoder.withPublicKey(key.toRSAPublicKey()).build(), issuer, audience);
+        return value -> {
+            Jwt jwt = signed.decode(value);
+            // 只对通过完整验签的自管令牌查库。撤销、过期、停用和岗位变化均立即生效。
+            if (jwt.getId() == null || !accounts.activeSession(jwt.getId(), jwt.getClaimAsString("tenant_id"), jwt.getSubject())) {
+                throw new BadJwtException("Invalid session");
+            }
+            return jwt;
+        };
     }
 
     private JwtDecoder validate(NimbusJwtDecoder decoder, String issuer, String audience) {

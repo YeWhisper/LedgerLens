@@ -124,7 +124,7 @@
     </select>
 
     <select id="lockControl" resultType="cn.ledgerlens.flow.FlowMapper$ControlRow" useCache="false">
-        SELECT question, status
+        SELECT question, status, waiting_approval_id
         FROM flow_instance
         WHERE id = #{id} AND tenant = #{tenant} AND owner_id = #{owner}
         FOR UPDATE
@@ -132,7 +132,7 @@
 
     <update id="changeStatus">
         UPDATE flow_instance
-        SET status = #{status}, token = NULL, lease_until = NULL
+        SET status = #{status}, token = NULL, lease_until = NULL, waiting_approval_id = #{approvalId}
         WHERE id = #{id}
     </update>
 
@@ -140,6 +140,7 @@
         UPDATE flow_instance
         SET status = #{status}, token = NULL, lease_until = NULL
         WHERE id IN (SELECT child_id FROM gw_mount WHERE run_id = #{id}) AND status IN (#{fromStatus}, #{alternateStatus})
+            AND waiting_approval_id IS NULL
     </update>
 
     <select id="todos" resultType="java.util.LinkedHashMap">

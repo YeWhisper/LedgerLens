@@ -1,11 +1,12 @@
 package cn.ledgerlens.intelligence.approval;
 
 import cn.ledgerlens.dispatch.RunSignals;
-import cn.ledgerlens.flow.FlowEngine;
+import cn.ledgerlens.flow.FlowStore;
 import cn.ledgerlens.flow.FlowTypes.PausedSignal;
 import cn.ledgerlens.intelligence.Data;
 import cn.ledgerlens.intelligence.IntelligenceService.Caller;
 import cn.ledgerlens.intelligence.IntelligenceService;
+import cn.ledgerlens.observability.FailureLog;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Instant;
@@ -28,10 +29,10 @@ import org.springframework.web.server.ResponseStatusException;
 public class HITLStore {
     private final ApprovalMapper mapper;
     private final RunSignals signals;
-    private final FlowEngine flows;
+    private final FlowStore flows;
     private final TransactionTemplate tx;
 
-    HITLStore(ApprovalMapper mapper, FlowEngine flows, TransactionTemplate tx, RunSignals signals) {
+    HITLStore(ApprovalMapper mapper, FlowStore flows, TransactionTemplate tx, RunSignals signals) {
         this.signals = signals;
         this.mapper = mapper;
         this.flows = flows;
@@ -54,7 +55,7 @@ public class HITLStore {
             var row = mapper.lockRequest(run, actor.tenant(), actor.user(), tool, hash);
             var gate = new Gate(row.id(), row.status(), row.receipt() == null ? null : Data.parse(row.receipt()));
             if ("PENDING".equals(gate.status())) {
-                flows.pause(run, actor.tenant(), actor.user());
+                flows.control(run, actor.tenant(), actor.user(), false, gate.id());
                 event(run, "approval_requested", gate.id(), tool);
             }
             if ("APPROVED".equals(gate.status())) {
@@ -89,37 +90,39 @@ public class HITLStore {
             throw Data.bad("HITL_REASON");
         }
         tx.executeWithoutResult(t -> {
-            String owner = lockOwner(run, actor.tenant(), id);
-            if (actor.user().equals(owner)) {
+            var owner = mapper.lockOwner(run, actor.tenant(), id, false)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "HITL_NOT_FOUND"));
+            if (actor.user().equals(owner.user())) {
                 throw Data.denied();
             }
             var status = approved ? "APPROVED" : "REJECTED";
-            int changed = mapper.decide(status, reason, actor.user(), id);
-            if (changed == 0) {
+            if (!owner.waiting() || mapper.decide(status, reason, actor.user(), id) == 0) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "HITL_NOT_PENDING");
             }
             event(run, "approval_decided", id, status);
-            flows.resume(run, actor.tenant(), owner);
+            flows.control(run, actor.tenant(), owner.user(), true, id);
         });
     }
 
     @Scheduled(fixedDelay = 30000)
     void expire() {
-        var expired = mapper.expired();
-        for (var row : expired) {
-            tx.executeWithoutResult(t -> {
-                String owner = lockOwner(row.run(), row.tenant(), row.id());
-                if (mapper.expirePending(row.id()) == 1) {
-                    event(row.run(), "approval_expired", row.id(), "EXPIRED");
-                    flows.resume(row.run(), row.tenant(), owner);
-                }
-            });
+        for (var row : mapper.expired()) {
+            try {
+                tx.executeWithoutResult(t -> expireOne(row));
+            } catch (RuntimeException failure) {
+                // 单笔事务已经回滚，留给下轮重试，不影响其他租户。
+                FailureLog.warn(HITLStore.class, failure, "Approval expiry will retry run {} request {}", row.run(), row.id());
+            }
         }
     }
 
-    private String lockOwner(UUID run, String tenant, UUID id) {
-        return mapper.lockOwner(run, tenant, id)
-            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "HITL_NOT_FOUND"));
+    private void expireOne(Expiry row) {
+        var owner = mapper.lockOwner(row.run(), row.tenant(), row.id(), true);
+        // 先锁流程再更新待办。终态或已转入另一等待项时只结清旧申请，不再发布恢复事件。
+        if (mapper.expirePending(row.id()) == 1 && owner.isPresent() && owner.get().waiting()) {
+            event(row.run(), "approval_expired", row.id(), "EXPIRED");
+            flows.control(row.run(), row.tenant(), owner.get().user(), true, row.id());
+        }
     }
 
     private void event(UUID run, String name, UUID id, String detail) {

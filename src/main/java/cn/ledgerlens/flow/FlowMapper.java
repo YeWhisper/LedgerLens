@@ -197,7 +197,7 @@ public interface FlowMapper {
      * @param id 流程实例编号
      * @param tenant 租户标识
      * @param owner 所属用户标识
-     * @return 原始问题和当前状态，未匹配时返回 {@code null}
+     * @return 原始问题、当前状态和等待的审批编号，未匹配时返回 {@code null}
      */
     ControlRow lockControl(@Param("id") UUID id, @Param("tenant") String tenant, @Param("owner") String owner);
 
@@ -206,9 +206,10 @@ public interface FlowMapper {
      *
      * @param status 目标状态
      * @param id 流程实例编号
+     * @param approvalId 本次暂停等待的审批编号，手动暂停和恢复时为空
      * @return 更新的流程实例数
      */
-    int changeStatus(@Param("status") String status, @Param("id") UUID id);
+    int changeStatus(@Param("status") String status, @Param("id") UUID id, @Param("approvalId") UUID approvalId);
 
     /**
      * 批量变更网关任务下符合任一指定原状态的子流程，并释放其租约。
@@ -288,7 +289,7 @@ public interface FlowMapper {
     record LeaseRow(String status, UUID token, boolean live) {
     }
 
-    /** 控制操作前锁定的原始问题和当前状态。 */
-    record ControlRow(String question, String status) {
+    /** 控制操作前锁定的原始问题、状态及审批等待项。 */
+    record ControlRow(String question, String status, UUID waitingApprovalId) {
     }
 }

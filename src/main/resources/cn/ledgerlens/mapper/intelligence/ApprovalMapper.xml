@@ -6,6 +6,7 @@
         FROM flow_instance f
         JOIN gw_run g ON g.id = f.id
         WHERE f.id = #{run} AND f.tenant = #{tenant} AND f.owner_id = #{subject} AND g.thread_id = #{thread}
+            AND g.tenant = f.tenant AND g.owner_id = f.owner_id
             AND g.resume_epoch = #{epoch} AND g.attempt = #{attempt} AND g.state = 'RUNNING'
             AND g.lease_until > now() AND f.lease_until > now()
         FOR UPDATE OF f
@@ -54,14 +55,14 @@
     <update id="decide">
         UPDATE hitl_request
         SET status = #{status}, reason = #{reason}, decided_by = #{reviewer}, decided_at = now()
-        WHERE id = #{id} AND status = 'PENDING' AND expires_at > now()
+        WHERE id = #{id} AND status = 'PENDING' AND expires_at > clock_timestamp()
     </update>
 
     <select id="expired" resultType="cn.ledgerlens.intelligence.approval.HITLStore$Expiry">
         SELECT run_id AS run, tenant, id
         FROM hitl_request
         WHERE status = 'PENDING' AND expires_at &lt;= now()
-        ORDER BY expires_at LIMIT 32
+        ORDER BY expires_at, id LIMIT 32
     </select>
 
     <update id="expirePending">
@@ -70,12 +71,15 @@
         WHERE id = #{id} AND status = 'PENDING' AND expires_at &lt;= now()
     </update>
 
-    <select id="lockOwner" resultType="java.lang.String" useCache="false">
-        SELECT f.owner_id
+    <select id="lockOwner" resultType="cn.ledgerlens.intelligence.approval.ApprovalMapper$Owner" useCache="false">
+        SELECT f.owner_id AS "user",
+            (f.status = 'PAUSED' AND g.state = 'PAUSED' AND f.waiting_approval_id IS NOT DISTINCT FROM h.id) AS waiting
         FROM flow_instance f
-        JOIN hitl_request h ON h.run_id = f.id
+        JOIN hitl_request h ON h.run_id = f.id AND h.tenant = f.tenant AND h.subject = f.owner_id
+        JOIN gw_run g ON g.id = f.id AND g.tenant = h.tenant AND g.owner_id = h.subject AND g.thread_id = h.thread_id
         WHERE f.id = #{run} AND f.tenant = #{tenant} AND h.id = #{id}
-        FOR UPDATE OF f
+        FOR UPDATE OF f, h, g
+        <if test="expiry">NOWAIT</if>
     </select>
 
     <select id="lockRun" resultType="java.util.UUID" useCache="false">

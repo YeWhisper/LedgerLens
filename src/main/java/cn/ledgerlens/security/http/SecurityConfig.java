@@ -1,5 +1,6 @@
 package cn.ledgerlens.security.http;
 
+import cn.ledgerlens.security.SessionValidity;
 import cn.ledgerlens.security.login.AccountMapper;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.jwk.RSAKey;
@@ -96,15 +97,29 @@ class SecurityConfig {
         return validate(NimbusJwtDecoder.withPublicKey(key).build(), issuer, audience);
     }
 
+    @Bean
+    @Profile("accounts")
+    SessionValidity accountSessions(AccountMapper accounts) {
+        return jwt -> jwt.getId() != null
+            && accounts.activeSession(jwt.getId(), jwt.getClaimAsString("tenant_id"), jwt.getSubject());
+    }
+
+    @Bean
+    @Profile("!accounts")
+    SessionValidity externalSessions() {
+        // 外部签发的令牌不登记到工作台会话表，继续沿用验签和到期时间限制。
+        return jwt -> true;
+    }
+
     @Bean(name = "ledgerJwtDecoder")
     @Profile("accounts")
-    JwtDecoder accountDecoder(RSAKey key, AccountMapper accounts, @Value("${ledger.issuer}") String issuer,
+    JwtDecoder accountDecoder(RSAKey key, SessionValidity sessions, @Value("${ledger.issuer}") String issuer,
         @Value("${ledger.audience}") String audience) throws JOSEException {
         JwtDecoder signed = validate(NimbusJwtDecoder.withPublicKey(key.toRSAPublicKey()).build(), issuer, audience);
         return value -> {
             Jwt jwt = signed.decode(value);
             // 只对通过完整验签的自管令牌查库。撤销、过期、停用和岗位变化均立即生效。
-            if (jwt.getId() == null || !accounts.activeSession(jwt.getId(), jwt.getClaimAsString("tenant_id"), jwt.getSubject())) {
+            if (!sessions.active(jwt)) {
                 throw new BadJwtException("Invalid session");
             }
             return jwt;

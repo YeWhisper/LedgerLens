@@ -72,6 +72,19 @@ class FlowRecoveryIT {
         assertThat(signals).extracting(Signal::phase).contains("FAILED","CHECKPOINT_FINISHED","RUN_FINISHED");
     }
 
+    @Test
+    void failedParentRenewalRollsBackFlowHeartbeat() {
+        var bound = new Context(ctx.runId(), ctx.tenant(), ctx.user(), ctx.question(), renew -> !renew);
+        var lease = store.acquire(bound, seq());
+        db.update("UPDATE flow_instance SET lease_until = clock_timestamp() + interval '20 seconds' WHERE id = ?",
+            bound.runId());
+        String deadline = "SELECT lease_until FROM flow_instance WHERE id = ?";
+        var before = db.queryForObject(deadline, java.sql.Timestamp.class, bound.runId());
+
+        assertThat(store.heartbeat(bound, lease.token())).isFalse();
+        assertThat(db.queryForObject(deadline, java.sql.Timestamp.class, bound.runId())).isEqualTo(before);
+    }
+
     @Test void expiredLeaseFencesReturningWorker(){
         Plan plan=seq();
         var old=store.acquire(ctx,plan);

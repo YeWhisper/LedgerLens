@@ -51,10 +51,19 @@ public final class FlowTypes {
         AutoCloseable mount(Context ctx, Plan plan);
     }
 
-    /**
-     * 将一次流程运行绑定到租户、发起人和原始问题。
-     */
-    public record Context(UUID runId, String tenant, String user, String question) {
+    /** 在流程的短事务内锁定上层任务，心跳时同时延长其租约。 */
+    @FunctionalInterface
+    public interface ParentLease {
+        boolean check(boolean renew);
+    }
+
+    /** 上层租约只由执行者绑定，独立流程和试跑无需上层任务。 */
+    public record Context(UUID runId, String tenant, String user, String question,
+                          @com.fasterxml.jackson.annotation.JsonIgnore ParentLease parentLease) {
+        public Context(UUID runId, String tenant, String user, String question) {
+            this(runId, tenant, user, question, null);
+        }
+
         public Context {
             Objects.requireNonNull(runId);
             if (tenant == null || tenant.isBlank() || user == null || user.isBlank() || question == null || question.isBlank()) {

@@ -61,13 +61,16 @@ public class FlowStore {
                 case "PAUSED" -> new Lease(null, pinned, new Result("PAUSED", "", Map.of()));
                 case "RUNNING" -> {
                     if (row.live()) {
-                        throw conflict("FLOW_BUSY");
+                        throw new LeaseConflict("FLOW_BUSY", null);
                     }
                     yield new Lease(UUID.randomUUID(), pinned, null);
                 }
                 default -> new Lease(UUID.randomUUID(), pinned, null);
             };
             if (lease.token() != null) {
+                if (c.parentLease() != null && !c.parentLease().check(false)) {
+                    throw new LeaseConflict("FLOW_LEASE_LOST", null);
+                }
                 mapper.acquire(lease.token(), c.runId());
                 event(c, "RUN_STARTED", "", lease.plan().strategy().name());
             }
@@ -76,7 +79,21 @@ public class FlowStore {
     }
 
     boolean heartbeat(Context c, UUID token) {
-        return mapper.heartbeat(c.runId(), token) == 1;
+        return tx.execute(s -> {
+            // 与检查点、暂停保持同一锁序。网关已失效时不能只续流程，阻塞后续接管。
+            if (mapper.heartbeat(c.runId(), token) != 1) {
+                return false;
+            }
+            if (c.parentLease() != null && !c.parentLease().check(true)) {
+                s.setRollbackOnly();
+                return false;
+            }
+            return true;
+        });
+    }
+
+    void beforeTool(Context c, UUID token) {
+        tx.executeWithoutResult(s -> fenced(c, token));
     }
 
     private void fenced(Context c, UUID token) {
@@ -84,7 +101,8 @@ public class FlowStore {
         if (row != null && "PAUSED".equals(row.status())) {
             throw new Paused();
         }
-        if (row == null || !token.equals(row.token()) || !row.live()) {
+        if (row == null || !token.equals(row.token()) || !row.live()
+            || (c.parentLease() != null && !c.parentLease().check(false))) {
             throw new Lost();
         }
     }
@@ -267,6 +285,13 @@ public class FlowStore {
      * 领取流程后的凭据，包含写回所需的令牌、固定的计划和可回放的结果。
      */
     record Lease(UUID token, Plan plan, Result cached) {
+    }
+
+    /** 流程被占用或执行权已转移，上层队列应退避，不消耗业务重试次数。 */
+    public static final class LeaseConflict extends ResponseStatusException {
+        LeaseConflict(String reason, Throwable cause) {
+            super(HttpStatus.CONFLICT, reason, cause);
+        }
     }
 
     /**

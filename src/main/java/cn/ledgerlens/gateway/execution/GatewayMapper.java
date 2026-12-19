@@ -112,10 +112,11 @@ public interface GatewayMapper extends BaseMapper<GatewayRun> {
      * 将网关任务置为运行中，记录尝试序号并签发租约。
      *
      * @param attempt 本次执行的尝试序号
+     * @param epoch 恢复或接管后的执行轮次
      * @param id 网关任务编号
      * @return 更新的任务行数
      */
-    int startAttempt(@Param("attempt") int attempt, @Param("id") UUID id);
+    int startAttempt(@Param("attempt") int attempt, @Param("epoch") int epoch, @Param("id") UUID id);
 
     /**
      * 仅当运行中的任务仍处于本次尝试和恢复轮次且租约有效时续租。
@@ -134,6 +135,9 @@ public interface GatewayMapper extends BaseMapper<GatewayRun> {
      * @return 对应流程存在且状态为 READY 时为真
      */
     boolean ready(@Param("id") UUID id);
+
+    /** 检查流程是否仍在执行或已有可回放结果，避免把网关写回异常判为流程失败。 */
+    boolean liveOrSucceeded(@Param("id") UUID id, @Param("tenant") String tenant, @Param("owner") String owner);
 
     /**
      * 清除租约并重置尝试次数，使任务立即重新入队。
@@ -160,6 +164,9 @@ public interface GatewayMapper extends BaseMapper<GatewayRun> {
      * @return 更新的任务行数
      */
     int retry(@Param("id") UUID id);
+
+    /** 已持有网关行锁时退还本次尝试，递增轮次使原执行凭据永久失效。 */
+    int defer(@Param("id") UUID id);
 
     /**
      * 将网关任务标记为失败并清除租约。

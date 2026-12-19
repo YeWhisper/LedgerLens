@@ -6,6 +6,7 @@ import org.springframework.scheduling.concurrent.CustomizableThreadFactory;
 import cn.ledgerlens.RunObservation;
 import cn.ledgerlens.documents.Documents;
 import cn.ledgerlens.flow.FlowEngine;
+import cn.ledgerlens.flow.FlowStore;
 import cn.ledgerlens.flow.strategy.FlowDecisionTool;
 import cn.ledgerlens.intelligence.IntelligenceService;
 import cn.ledgerlens.research.Domain;
@@ -20,7 +21,6 @@ import jakarta.annotation.PreDestroy;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -46,7 +46,7 @@ class PlatformWorker {
     private final IntelligenceService intelligence;
     private final MeterRegistry meters;
     private final JsonCodec json;
-    private final ExecutorService pool = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
+    private final ThreadPoolExecutor pool = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(2), new CustomizableThreadFactory("ledger-gateway-"), new ThreadPoolExecutor.AbortPolicy());
     private final Map<UUID, PlatformStore.Job> active = new ConcurrentHashMap<>();
     private final RunObservation observation;
@@ -79,7 +79,7 @@ class PlatformWorker {
     void poll() {
         synchronized (lifecycleLock) {
             // 与 stop() 互斥，保证已领取的任务能交给线程池，再开始关闭。模型调用在线程池内执行。
-            if (active.size() >= 2 || pool.isShutdown() || !watch.due()) {
+            if (active.size() >= 2 || pool.getActiveCount() >= 2 || pool.isShutdown() || !watch.due()) {
                 return;
             }
             store.claim().ifPresent(job -> {
@@ -100,7 +100,10 @@ class PlatformWorker {
     void heartbeat() {
         for (var job : active.values()) {
             try {
-                store.renew(job);
+                if (!store.renew(job)) {
+                    // 已失效的租约不能复活。模型可能尚未返回，线程池仍按实际占用限制领取。
+                    active.remove(job.id(), job);
+                }
             } catch (org.springframework.dao.DataAccessException failure) {
                 // 单个任务的续租出错时，其余任务仍有机会在本轮续租。
                 try (var trace = FailureLog.bind(job.trace().traceId())) {
@@ -122,12 +125,16 @@ class PlatformWorker {
                 try {
                     String excerpts = docs.excerpts(job.who().tenant(), job.who().user(),
                         job.input().documents(), job.input().question());
-                    var ctx = new Context(job.id(), job.who().tenant(), job.who().user(), job.input().question());
+                    var ctx = new Context(job.id(), job.who().tenant(), job.who().user(), job.input().question(),
+                        renew -> renew ? store.renew(job) : store.owned(job));
                     var parent = observation.current();
                     var result = flow.execute(ctx, job.plan(), call -> observation.trace(parent, job.id(), "agent",
                         () -> invoke(job, job.plan(), call, excerpts, true)));
                     store.finish(job, result.status(), result.text());
                     return result;
+                } catch (FlowStore.LeaseConflict conflict) {
+                    store.defer(job);
+                    return null;
                 } catch (RuntimeException failure) {
                     FailureLog.warn(PlatformWorker.class, failure, "Platform run {} attempt {} failed", job.id(), job.attempt());
                     throw failure;
@@ -197,7 +204,7 @@ class PlatformWorker {
         try {
             out = intelligence.converse(caller, job.thread(), turn, call.node().agent(), question,
                 job.input().intentOverride(), extra, stream::signal, todo ? flow.todoTools(call) : null,
-                todo ? flow.todoMiddleware(call) : null,
+                flow.executionMiddleware(call, todo),
                 new IntelligenceService.Attempt(job.id(), job.resumeEpoch(), job.attempt()),
                 job.investigation() == null ? null
                     : new IntelligenceService.ResearchContext(job.investigation(), store.recentResearch(job)));

@@ -68,35 +68,49 @@
     </select>
 
     <select id="lockNext" resultType="cn.ledgerlens.gateway.execution.GatewayRun" useCache="false">
-        SELECT id, thread_id, tenant, owner_id, scopes, payload, plan, mounted_plan, attempt, resume_epoch,
+        SELECT id, thread_id, tenant, owner_id, scopes, payload, plan, mounted_plan, state, attempt, resume_epoch,
             investigation, parent_trace_id, parent_span_id, parent_sampled
-        FROM gw_run
-        WHERE (state = 'QUEUED' AND available_at &lt;= now())
-           OR (state = 'RUNNING' AND lease_until &lt;= now())
+        FROM gw_run g
+        WHERE ((state = 'QUEUED' AND available_at &lt;= now())
+           OR (state = 'RUNNING' AND lease_until &lt;= now()))
+          AND NOT EXISTS (
+              SELECT 1 FROM flow_instance f
+              WHERE f.id = g.id AND f.tenant = g.tenant AND f.owner_id = g.owner_id
+                AND f.status = 'RUNNING' AND f.lease_until > clock_timestamp()
+          )
         ORDER BY available_at, created_at LIMIT 1
         FOR UPDATE SKIP LOCKED
     </select>
 
     <update id="startAttempt">
         UPDATE gw_run
-        SET state = 'RUNNING', attempt = #{attempt}, lease_until = now() + INTERVAL '90 seconds'
+        SET state = 'RUNNING', attempt = #{attempt}, resume_epoch = #{epoch},
+            lease_until = clock_timestamp() + INTERVAL '90 seconds'
         WHERE id = #{id}
     </update>
 
     <update id="renew">
         UPDATE gw_run
-        SET lease_until = now() + INTERVAL '90 seconds'
+        SET lease_until = clock_timestamp() + INTERVAL '90 seconds'
         WHERE id = #{id} AND state = 'RUNNING' AND attempt = #{attempt} AND resume_epoch = #{epoch}
-            AND lease_until > now()
+            AND lease_until > clock_timestamp()
     </update>
 
     <select id="ready" resultType="boolean">
         SELECT EXISTS (SELECT 1 FROM flow_instance WHERE id = #{id} AND status = 'READY')
     </select>
 
+    <select id="liveOrSucceeded" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM flow_instance
+            WHERE id = #{id} AND tenant = #{tenant} AND owner_id = #{owner}
+              AND (status = 'SUCCEEDED' OR (status = 'RUNNING' AND lease_until > clock_timestamp()))
+        )
+    </select>
+
     <update id="requeue">
         UPDATE gw_run
-        SET state = 'QUEUED', attempt = 0, available_at = now(), lease_until = NULL
+        SET state = 'QUEUED', attempt = 0, available_at = now(), lease_until = NULL, resume_epoch = resume_epoch + 1
         WHERE id = #{id}
     </update>
 
@@ -112,6 +126,13 @@
         WHERE id = #{id}
     </update>
 
+    <update id="defer">
+        UPDATE gw_run
+        SET state = 'QUEUED', lease_until = NULL, available_at = clock_timestamp() + INTERVAL '3 seconds',
+            attempt = attempt - 1, resume_epoch = resume_epoch + 1
+        WHERE id = #{id}
+    </update>
+
     <update id="fail">
         UPDATE gw_run
         SET state = 'FAILED', lease_until = NULL
@@ -122,7 +143,7 @@
         SELECT id
         FROM gw_run
         WHERE id = #{id} AND attempt = #{attempt} AND resume_epoch = #{epoch} AND state = 'RUNNING'
-            AND lease_until > now()
+            AND lease_until > clock_timestamp()
         FOR UPDATE
     </select>
 

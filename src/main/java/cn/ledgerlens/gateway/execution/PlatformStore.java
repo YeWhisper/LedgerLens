@@ -324,22 +324,28 @@ public class PlatformStore {
             return Optional.empty();
         }
         var who = new Identity(row.getTenant(), row.getOwnerId(), Set.of(json.read(row.getScopes(), String[].class)));
+        // 过期接管沿用业务尝试次数，必须更换轮次以隔离迟到的事件、记忆和审批写入。
+        boolean takeover = "RUNNING".equals(row.getState());
         var job = new Job(row.getId(), row.getThreadId(), who, json.read(row.getPayload(), Request.class),
             json.read(row.getPlan(), Plan.class), row.getMountedPlan() == null ? null : json.read(row.getMountedPlan(), Plan.class),
-            row.getAttempt() + 1, row.getResumeEpoch(),
+            takeover ? row.getAttempt() : row.getAttempt() + 1, takeover ? row.getResumeEpoch() + 1 : row.getResumeEpoch(),
             row.getInvestigation() == null ? null : authorizedInvestigation(who, row.getInvestigation()),
             new RunObservation.Parent(row.getParentTraceId(), row.getParentSpanId(), row.getParentSampled()));
-        if (job.attempt() > 3) {
-            terminalFailure(job.id());
-            return Optional.empty();
-        }
-        gateway.startAttempt(job.attempt(), job.id());
+        gateway.startAttempt(job.attempt(), job.resumeEpoch(), job.id());
         insert(job.id(), "CUSTOM", Map.of("name", "execution_attempt", "value", job.attempt()));
         return Optional.of(job);
     }
 
     boolean renew(Job j) {
         return gateway.renew(j.id(), j.attempt(), j.resumeEpoch()) == 1;
+    }
+
+    /** 领取与进入流程之间若发生竞争，延迟再查，不记录业务失败。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void defer(Job job) {
+        if (owned(job)) {
+            gateway.defer(job.id());
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -381,6 +387,11 @@ public class PlatformStore {
         if (!owned(job)) {
             return;
         }
+        // 流程提交与网关终态分属两个事务，后者失败时由下一轮回放已提交的结果。
+        if (gateway.liveOrSucceeded(job.id(), job.who().tenant(), job.who().user())) {
+            gateway.defer(job.id());
+            return;
+        }
         if (job.attempt() >= 3) {
             terminalFailure(job.id());
             return;
@@ -394,7 +405,7 @@ public class PlatformStore {
         insert(id, "RUN_ERROR", Map.of("message", "执行失败，查看流程事件和服务端故障记录", "code", "EXECUTION_FAILED"));
     }
 
-    private boolean owned(Job j) {
+    boolean owned(Job j) {
         return gateway.lockLease(j.id(), j.attempt(), j.resumeEpoch()) != null;
     }
 
@@ -464,8 +475,8 @@ public class PlatformStore {
      * @param input 从入队记录恢复的请求，包含脱敏后的问题和本轮绑定的资源
      * @param plan 提交时确定的主执行计划，指定参与的智能体和执行顺序
      * @param mounted 主智能体可调用的子工作流计划，未挂载时为 {@code null}
-     * @param attempt 当前恢复轮次内的执行序号，从 1 开始，每次重新领取时加 1
-     * @param resumeEpoch 任务每次从暂停中恢复时递增的轮次，用于阻止恢复前的执行者写回结果
+     * @param attempt 业务尝试序号，从 1 开始，只有业务失败重试时加 1
+     * @param resumeEpoch 暂停恢复、过期接管或占用退避时递增的轮次，用于阻止旧执行者写回结果
      * @param investigation 研究任务使用的持仓对比和制度证据，普通对话时为 {@code null}
      * @param trace 提交请求的父链路信息，用于将后台执行关联到原请求
      */

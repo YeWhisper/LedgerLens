@@ -12,6 +12,7 @@ import io.agentscope.core.event.AgentEvent;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.middleware.ActingInput;
 import io.agentscope.core.middleware.MiddlewareBase;
 import io.agentscope.core.middleware.ReasoningInput;
 import io.agentscope.core.tool.Tool;
@@ -84,8 +85,11 @@ public class FlowEngine implements AutoCloseable {
         var pulse = leases.scheduleWithFixedDelay(TraceTasks.capture(() -> {
             // 数据库短时断开后仍允许下一次续租。45 秒到期后所有写操作都要重新取得 token。
             try {
-                store.heartbeat(c, token);
-            } catch (org.springframework.dao.DataAccessException failure) {
+                if (!store.heartbeat(c, token)) {
+                    // 周期任务抛出后不再调度。正在执行的调用仍须通过写入事务的双重校验。
+                    throw new CancellationException("FLOW_LEASE_LOST");
+                }
+            } catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException failure) {
                 FailureLog.warn(FlowEngine.class, failure, "Workflow lease renewal failed");
             }
         }), 8, 8, TimeUnit.SECONDS);
@@ -108,8 +112,7 @@ public class FlowEngine implements AutoCloseable {
         } catch (PausedSignal e) {
             return new Result("PAUSED", "", Map.of());
         } catch (FlowStore.Lost e) {
-            throw new org.springframework.web.server.ResponseStatusException(
-                org.springframework.http.HttpStatus.CONFLICT, "FLOW_LEASE_LOST", e);
+            throw new FlowStore.LeaseConflict("FLOW_LEASE_LOST", e);
         } catch (RuntimeException e) {
             try {
                 store.failed(c, token);
@@ -118,8 +121,7 @@ public class FlowEngine implements AutoCloseable {
                 return new Result("PAUSED", "", Map.of());
             } catch (FlowStore.Lost lost) {
                 e.addSuppressed(lost);
-                throw new org.springframework.web.server.ResponseStatusException(
-                    org.springframework.http.HttpStatus.CONFLICT, "FLOW_LEASE_LOST", e);
+                throw new FlowStore.LeaseConflict("FLOW_LEASE_LOST", e);
             } catch (RuntimeException updateFailure) {
                 e.addSuppressed(updateFailure);
                 throw e;
@@ -239,10 +241,28 @@ public class FlowEngine implements AutoCloseable {
     }
 
     public MiddlewareBase todoMiddleware(Call call) {
+        return executionMiddleware(call, true);
+    }
+
+    /** 每次发起工具调用前核验执行权，普通对话不附加待办提示。 */
+    public MiddlewareBase executionMiddleware(Call call, boolean todo) {
+        UUID token = Objects.requireNonNull(invoking.get(), "Middleware must be bound inside the invocation");
         return new MiddlewareBase() {
+            @Override
+            public Flux<AgentEvent> onActing(Agent agent, RuntimeContext ctx, ActingInput input,
+                Function<ActingInput, Flux<AgentEvent>> next) {
+                return Flux.defer(() -> {
+                    store.beforeTool(call.context(), token);
+                    return next.apply(input);
+                });
+            }
+
             @Override
             public Flux<AgentEvent> onReasoning(Agent agent, RuntimeContext ctx, ReasoningInput input,
                 Function<ReasoningInput, Flux<AgentEvent>> next) {
+                if (!todo) {
+                    return next.apply(input);
+                }
                 var messages = new ArrayList<>(input.messages());
                 messages.add(Msg.builder().role(MsgRole.USER).name("task-state")
                     .content(TextBlock.builder().text(hint(call.context(), call.step())).build())
@@ -315,7 +335,7 @@ public class FlowEngine implements AutoCloseable {
             var id = UUID.nameUUIDFromBytes(
                 (parent.runId() + "\n" + store.write(plan) + "\n" + task).getBytes(StandardCharsets.UTF_8));
             link.accept(id);
-            var result = execute(new Context(id, parent.tenant(), parent.user(), task), plan, invoker);
+            var result = execute(new Context(id, parent.tenant(), parent.user(), task, parent.parentLease()), plan, invoker);
             if (!"SUCCEEDED".equals(result.status())) {
                 throw FlowStore.conflict("CHILD_" + result.status());
             }

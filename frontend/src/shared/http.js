@@ -5,6 +5,15 @@ export const saveToken = token => sessionStorage.setItem(accessKey, token)
 export const clearToken = () => sessionStorage.removeItem(accessKey)
 
 const errors = {
+  WEAK_PASSWORD: '请设置 15 至 128 个字符的密码，首尾空格不计入最小长度。请勿使用工号或重复的单个字符。',
+  INVALID_APPLICANT: '请检查工号格式和真实姓名，姓名可包含中英文、空格、间隔号或连字符。',
+  INVALID_EMPLOYEE: '请填写完整工号。',
+  INVALID_CREDENTIALS: '当前密码错误或账号暂时不可用。',
+  PASSWORD_UNCHANGED: '新密码不能与当前密码相同。',
+  ACCOUNT_CHANGED: '账号信息已变更，请重新登录。',
+  APPLICATION_UNAVAILABLE: '申请已处理或已过期，请刷新待审列表。',
+  ACCOUNT_RATE_LIMITED: '操作过于频繁，请稍后再试。',
+  LOGIN_BUSY: '当前请求较多，请稍后再试。',
   REPORT_NOT_COMPARABLE: '需要待复核或已通过的完整报告，且包含总市值与集中度。请刷新报告。',
   INCOMPATIBLE_BASELINE: '请选择更早、同组合、同币种且已通过的基准报告。',
   UNKNOWN_INSTRUMENT: '在两期持仓中均未找到所选证券。',

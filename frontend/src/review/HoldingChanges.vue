@@ -18,8 +18,13 @@ const signal = live.signal
 let pending
 const changes = computed(() => comparison.value?.changes || [])
 const breaches = computed(() => changes.value.filter(c => c.risk === '新增超限').length)
-const visible = computed(() => changes.value.filter(c => c.instrument.includes(search.value.toUpperCase())
-  && (!filter.value || c.risk === filter.value || c.movement === filter.value)))
+const visible = computed(() => {
+  const keyword = search.value.toUpperCase()
+  const category = filter.value
+  if (!keyword && !category) return changes.value
+  return changes.value.filter(c => c.instrument.includes(keyword)
+    && (!category || c.risk === category || c.movement === category))
+})
 const active = computed(() => visible.value.find(c => c.instrument === selected.value) || visible.value[0])
 const defaultQuestion = computed(() => '请解释 ' + active.value?.instrument + ' 的权重和超限状态变化，核对两期适用制度，列出仍需确认的事项。')
 const signed = value => !value.startsWith('-') && /[1-9]/.test(value) ? '+' + value : value
@@ -97,7 +102,7 @@ onUnmounted(() => live.abort())
       <div v-if="active" class="table-wrap" tabindex="0">
         <table>
           <thead><tr><th>选择证券</th><th>基准权重</th><th>本期权重</th><th>变化 / 百分点</th><th>市值变化</th><th>限额检查</th></tr></thead>
-          <tbody><tr v-for="c in visible" :key="c.instrument" :class="{ selected: c === active }">
+          <tbody v-memo="[visible, active]"><tr v-for="c in visible" :key="c.instrument" :class="{ selected: c === active }">
             <th><button type="button" class="link" :aria-pressed="c === active" @click="selected = c.instrument; resetFocus()">{{ c.instrument }}</button></th>
             <td>{{ c.previousWeight }}%</td><td>{{ c.currentWeight }}%</td><td>{{ signed(c.deltaPoints) }}</td>
             <td>{{ signed(c.deltaValue) }} <small v-if="['新增', '退出'].includes(c.movement)">{{ c.movement }}</small></td>

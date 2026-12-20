@@ -60,11 +60,11 @@ onUnmounted(() => { live.abort(); clearTimeout(timer) })
       <HoldingChanges v-if="data.checked && data.total && data.owner === user.user && user.scopes.includes('research')
         && ['DRAFT', 'APPROVED'].includes(data.status)" :id="id" :user="user" />
       <div class="table-wrap"><table><caption>持仓明细</caption><thead><tr><th>证券</th><th>市值</th><th>权重</th><th>限额检查</th></tr></thead>
-        <tbody><tr v-for="p in data.holdings" :key="p.instrument"><th>{{ p.instrument }}</th><td>{{ p.marketValue }}</td>
+        <tbody v-memo="[data.holdings]"><tr v-for="p in data.holdings" :key="p.instrument"><th>{{ p.instrument }}</th><td>{{ p.marketValue }}</td>
           <td>{{ p.weightPct == null ? '—' : p.weightPct + '%' }}</td><td :class="{ danger: p.exceedsLimit }">{{ p.exceedsLimit == null ? '待检查' : p.exceedsLimit ? '超限' : '限额内' }}</td></tr></tbody></table></div>
       <details><summary>估值与制度依据</summary><dl><dt>估值来源</dt><dd>{{ data.sourceRef }}</dd><dt>制度条款</dt><dd>{{ data.policyRef }}</dd>
         <dt>导入人</dt><dd>{{ data.importedBy }}</dd><dt>快照编号</dt><dd>{{ data.snapshotId }}</dd><dt>检查要求</dt><dd>{{ data.question }}</dd></dl></details>
-      <details><summary>执行记录（{{ data.events.length }}）</summary><ol class="timeline"><li v-for="item in data.events" :key="item.seq">
+      <details><summary>执行记录（{{ data.events.length }}）</summary><ol v-memo="[data.events]" class="timeline"><li v-for="item in data.events" :key="item.seq">
         <strong>{{ eventNames[item.kind] || item.kind }}</strong> · {{ item.actor }}<small>{{ new Date(item.at).toLocaleString('zh-CN') }}</small>{{ item.detail }}</li></ol></details>
       <form v-if="canReview" class="stack approval" @submit.prevent="decide('APPROVE')">
         <label>复核意见<textarea v-model.trim="reason" maxlength="300" required rows="2"></textarea></label>

@@ -15,12 +15,12 @@ public interface WorkQueueMapper {
     Candidate lockNext();
 
     /**
-     * 将已耗尽重试次数的任务标记为失败并清除租约。
+     * 将领取时已锁定、快照无效或次数耗尽的任务标记为失败并清除租约。
      *
      * @param id 投研任务编号
      * @return 更新的任务行数
      */
-    int exhaust(@Param("id") UUID id);
+    int failLocked(@Param("id") UUID id);
 
     /**
      * 将任务置为运行中，记录本次尝试序号并签发租约。

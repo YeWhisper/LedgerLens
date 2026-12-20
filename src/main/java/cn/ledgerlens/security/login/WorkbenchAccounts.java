@@ -4,6 +4,7 @@ import cn.ledgerlens.security.Identity;
 import cn.ledgerlens.shared.Problem;
 import jakarta.annotation.PostConstruct;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -43,11 +44,22 @@ class WorkbenchAccounts {
     }
 
     @PostConstruct
-    void provision() throws IOException {
-        for (String role : List.of("analyst", "reviewer", "operator")) {
-            if (mapper.existsByUsername(role)) {
-                continue;
+    void provision() {
+        // 唯一标记与账号一起提交。其他实例等待该事务结束，失败回滚后可以重新争用。
+        tx.executeWithoutResult(status -> {
+            if (mapper.claimProvisioning() == 0 || mapper.hasAccounts()) {
+                return;
             }
+            try {
+                createInitialAccounts();
+            } catch (IOException e) {
+                throw new UncheckedIOException("工作台初始口令读写失败", e);
+            }
+        });
+    }
+
+    private void createInitialAccounts() throws IOException {
+        for (String role : List.of("analyst", "reviewer", "operator")) {
             byte[] initial = files.readOrCreate(role + ".password",
                 () -> randomPassword().getBytes(StandardCharsets.UTF_8));
             try {

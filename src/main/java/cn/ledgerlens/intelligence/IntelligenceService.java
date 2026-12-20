@@ -1,6 +1,7 @@
 package cn.ledgerlens.intelligence;
 
 import cn.ledgerlens.flow.FlowTypes.PausedSignal;
+import cn.ledgerlens.flow.strategy.FlowDecisionTool;
 import cn.ledgerlens.intelligence.context.MemoryStore;
 import cn.ledgerlens.intelligence.context.PolicyResearch.Analysis;
 import cn.ledgerlens.intelligence.context.PolicyResearch.Investigation;
@@ -178,6 +179,8 @@ public class IntelligenceService {
         if (visible.stream().anyMatch(t -> externalNames.contains(t.getName()))) {
             throw Data.bad("DUPLICATE_RUNTIME_TOOL");
         }
+        var decision = extras.stream().filter(FlowDecisionTool.class::isInstance)
+            .map(FlowDecisionTool.class::cast).findFirst().orElse(null);
         var result = new AtomicReference<String>();
         var outputs = new HashMap<String, StringBuilder>();
         try (harness; HarnessAgent runner = harness.build()) {
@@ -207,8 +210,8 @@ public class IntelligenceService {
                 } else if (e instanceof ToolResultEndEvent a) {
                     var buf = outputs.remove(a.getToolCallId());
                     String output = buf == null ? a.getState().toString() : buf.toString();
-                    if (externalNames.contains(a.getToolCallName()) && "SUCCESS".equals(
-                        a.getState().name()) && buf != null) {
+                    if (externalNames.contains(a.getToolCallName()) && "SUCCESS".equals(a.getState().name())
+                        && buf != null && (decision == null || !decision.getName().equals(a.getToolCallName()))) {
                         evidence.addIfAbsent(
                             new Evidence(a.getToolCallName(), output, "runtime:" + a.getToolCallName()));
                     }
@@ -237,6 +240,11 @@ public class IntelligenceService {
         String reply = result.get();
         if (research != null) {
             return ResearchAnswer.render(research.evidence(), question, reply);
+        }
+        if (decision != null) {
+            // 缺少有效决策时让同一回合重试。回放保留工具已校验的完整结果，避免流式展示截断 JSON。
+            var choice = decision.reply(null);
+            evidence.add(new Evidence(decision.getName(), Data.json(choice), "runtime:" + decision.getName()));
         }
         if (models.offline() && !evidence.isEmpty()) {
             reply = evidence.stream().map(e -> e.text() + " [" + e.source() + "]").reduce((a, b) -> a + "\n" + b)

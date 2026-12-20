@@ -2,9 +2,12 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="cn.ledgerlens.security.login.RegistrationMapper">
     <insert id="submit">
-        INSERT INTO workbench_application (application_id, tenant_id, username, full_name, password_hash)
+        INSERT INTO workbench_application AS p (application_id, tenant_id, username, full_name, password_hash)
         VALUES (#{id}, #{tenant}, #{username}, #{fullName}, #{hash})
-        ON CONFLICT (username) DO NOTHING
+        ON CONFLICT (username) DO UPDATE
+        SET application_id = EXCLUDED.application_id, full_name = EXCLUDED.full_name,
+            password_hash = EXCLUDED.password_hash, submitted_at = EXCLUDED.submitted_at
+        WHERE p.tenant_id = EXCLUDED.tenant_id AND p.submitted_at &lt;= now() - INTERVAL '7 days'
     </insert>
 
     <delete id="discardDuplicate">

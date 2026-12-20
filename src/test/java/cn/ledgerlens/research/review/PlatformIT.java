@@ -14,9 +14,12 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.*;
 import org.springframework.test.web.servlet.MockMvc;
@@ -119,6 +122,36 @@ class PlatformIT {
         assertThat(queue.finish(current,out)).isFalse();
         assertThat(runs.timeline(ALICE,id)).extracting(RunStore.Event::kind)
                 .containsExactly("SUBMITTED","CLAIMED","LEASE_EXPIRED","CLAIMED","TOOL_EXECUTED","DRAFT");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"positions\":\"invalid\"}", "null", "{}"})
+    void invalidSnapshotFailsOnceAndDoesNotBlockNextTenant(String payload) {
+        UUID broken = submit();
+        db.update("UPDATE snapshot SET payload = ?::jsonb WHERE tenant = ? AND id = ?", payload, ALICE.tenant(), AgentTest.ID);
+        db.update("UPDATE research_run SET available_at = now() - interval '1 minute' WHERE id = ?", broken);
+        snapshots.importSnapshot(OTHER, AgentTest.ID, AgentTest.snapshot());
+        UUID next = runs.submit(OTHER, "next", question()).id();
+
+        assertThat(queue.claim()).isEmpty();
+        assertThat(runs.view(ALICE, broken).status()).isEqualTo("FAILED");
+        var events = runs.timeline(ALICE, broken);
+        assertThat(events).extracting(RunStore.Event::kind).containsExactly("SUBMITTED", "FAILED");
+        assertThat(events.get(1).detail()).isEqualTo("INVALID_SNAPSHOT");
+        assertThat(queue.claim().orElseThrow().id()).isEqualTo(next);
+    }
+
+    @Test void invalidSnapshotFailureRollsBackWhenAuditInsertFails() {
+        UUID broken = submit();
+        db.update("UPDATE snapshot SET payload = '[]'::jsonb WHERE tenant = ? AND id = ?", ALICE.tenant(), AgentTest.ID);
+        db.execute("ALTER TABLE run_event ADD CONSTRAINT reject_failure CHECK (kind <> 'FAILED')");
+        try {
+            assertThatThrownBy(queue::claim).isInstanceOf(DataIntegrityViolationException.class);
+            assertThat(runs.view(ALICE, broken).status()).isEqualTo("QUEUED");
+            assertThat(runs.timeline(ALICE, broken)).extracting(RunStore.Event::kind).containsExactly("SUBMITTED");
+        } finally {
+            db.execute("ALTER TABLE run_event DROP CONSTRAINT reject_failure");
+        }
     }
 
     @Test void repeatedWorkerDeathEventuallyTerminates() {

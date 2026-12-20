@@ -1,7 +1,12 @@
 package cn.ledgerlens.research.execution;
 
+import cn.ledgerlens.observability.FailureLog;
 import cn.ledgerlens.research.review.RunStore;
 import cn.ledgerlens.shared.JsonCodec;
+import cn.ledgerlens.shared.Problem;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.exc.InvalidDefinitionException;
+import jakarta.validation.Validator;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,11 +28,13 @@ public class WorkQueue {
     private final WorkQueueMapper mapper;
     private final JsonCodec json;
     private final RunStore store;
+    private final Validator validator;
 
-    WorkQueue(WorkQueueMapper mapper, JsonCodec json, RunStore store) {
+    WorkQueue(WorkQueueMapper mapper, JsonCodec json, RunStore store, Validator validator) {
         this.mapper = mapper;
         this.json = json;
         this.store = store;
+        this.validator = validator;
     }
 
 
@@ -48,20 +55,49 @@ public class WorkQueue {
         if ("RUNNING".equals(row.status())) {
             store.event(row.id(), "LEASE_EXPIRED", "system", "attempt=" + row.attempts());
         }
-        var workflow = row.workflow() == null ? null : Workflow.valueOf(row.workflow());
-        var job = new Job(row.id(), row.tenant(), row.owner(), row.snapshotId(), row.question(), workflow,
-            json.read(row.payload(), Snapshot.class), row.attempts() + 1);
-
-        // 达到最大尝试 则放弃任务并记录失败
-        if (job.attempt() > MAX_ATTEMPTS) {
-            mapper.exhaust(job.id());
-            store.event(job.id(), "FAILED", "system", "ATTEMPTS_EXHAUSTED");
+        if (row.attempts() >= MAX_ATTEMPTS) {
+            mapper.failLocked(row.id());
+            store.event(row.id(), "FAILED", "system", "ATTEMPTS_EXHAUSTED");
             return Optional.empty();
         }
+        Snapshot snapshot;
+        try {
+            snapshot = readSnapshot(row.payload());
+        } catch (Problem failure) {
+            // 不可变快照重试也无法修复。持锁提交失败状态和审计，下一轮即可领取其他任务。
+            mapper.failLocked(row.id());
+            store.event(row.id(), "FAILED", "system", "INVALID_SNAPSHOT");
+            try (var trace = FailureLog.bind(row.id().toString().replace("-", ""))) {
+                FailureLog.warn(WorkQueue.class, failure, "Run {} has an invalid snapshot {}", row.id(), row.snapshotId());
+            }
+            return Optional.empty();
+        }
+        var workflow = row.workflow() == null ? null : Workflow.valueOf(row.workflow());
+        var job = new Job(row.id(), row.tenant(), row.owner(), row.snapshotId(), row.question(), workflow,
+            snapshot, row.attempts() + 1);
         // 启动本次尝试
         mapper.startAttempt(job.attempt(), job.id());
         store.event(job.id(), "CLAIMED", "system", "attempt=" + job.attempt());
         return Optional.of(job);
+    }
+
+    private Snapshot readSnapshot(String payload) {
+        Snapshot snapshot;
+        try {
+            snapshot = json.read(payload, Snapshot.class);
+        } catch (IllegalStateException failure) {
+            // JsonCodec 包装了 Jackson 异常，映射器配置错误须回滚，不能批量判坏正常数据。
+            if (!(failure.getCause() instanceof JsonProcessingException)
+                || failure.getCause() instanceof InvalidDefinitionException) {
+                throw failure;
+            }
+            throw Problem.bad("INVALID_SNAPSHOT", failure);
+        }
+        if (snapshot == null || !validator.validate(snapshot).isEmpty()) {
+            throw Problem.bad("INVALID_SNAPSHOT");
+        }
+        snapshot.validateBusinessRules();
+        return snapshot;
     }
 
     /**

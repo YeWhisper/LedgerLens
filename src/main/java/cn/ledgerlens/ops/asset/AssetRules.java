@@ -7,6 +7,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.springframework.web.server.ResponseStatusException;
 
 import static org.springframework.http.HttpStatus.BAD_REQUEST;
@@ -18,11 +19,18 @@ import static org.springframework.http.HttpStatus.BAD_REQUEST;
  * @author LedgerLens
  * @since 2.0.0
  */
-final class AssetRules {
+public final class AssetRules {
+    private static final Pattern INTENT_ID = Pattern.compile("[a-zA-Z0-9_-]{1,64}");
+    private static final int MAX_INTENT_DEPTH = 8;
+    private static final int MAX_INTENT_SIBLINGS = 128;
+    private static final int MAX_INTENT_RULES = 256;
     static final Set<String> TYPES =
         Set.of("AGENT", "SKILL", "TOOL", "INTENT", "MODEL", "GATEWAY", "WORKFLOW", "KNOWLEDGE");
     private static final com.fasterxml.jackson.databind.ObjectMapper PLAN_READER =
         new com.fasterxml.jackson.databind.ObjectMapper();
+
+    private AssetRules() {
+    }
 
     static void identity(String type, String key) {
         require(TYPES.contains(type) && key != null && key.matches("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}"), "ASSET_ID");
@@ -65,10 +73,7 @@ final class AssetRules {
                     oneOf(value, "permission", "FILTER", "REJECT", "NONE");
                 }
             }
-            case "INTENT" -> {
-                array(value, "nodes", true);
-                walkNodes(value.get("nodes"), new HashSet<>(), 0);
-            }
+            case "INTENT" -> validateIntentTree(value);
             case "WORKFLOW" -> {
                 // 发布前走一次真正的 Plan 构造器；运行时和管理台共用拓扑、轮数和命名约束。
                 try {
@@ -160,18 +165,32 @@ final class AssetRules {
         }
     }
 
-    private static void walkNodes(JsonNode nodes, Set<String> ids, int depth) {
-        require(depth <= 8, "INTENT_DEPTH");
+    /** 发布与路由共用树结构校验，根节点为第一层，只有绑定技能的节点才计入候选规则。 */
+    public static void validateIntentTree(JsonNode tree) {
+        array(tree, "nodes", true);
+        walkNodes(tree.get("nodes"), new HashSet<>(), 1, 0);
+    }
+
+    private static int walkNodes(JsonNode nodes, Set<String> ids, int depth, int rules) {
+        require(depth <= MAX_INTENT_DEPTH && nodes.size() <= MAX_INTENT_SIBLINGS, "INTENT_TREE_LIMIT");
         for (var n : nodes) {
             nonBlank(n, "id");
+            require(INTENT_ID.matcher(n.get("id").textValue()).matches(), "INVALID_INTENT_ID");
             require(ids.add(n.get("id").asText()), "DUPLICATE_INTENT");
             strings(n, "terms");
             strings(n, "skills");
+            if (n.path("skills").size() > 0) {
+                rules++;
+                require(rules <= MAX_INTENT_RULES, "INTENT_TREE_LIMIT");
+            }
             if (n.has("children")) {
                 array(n, "children", true);
-                walkNodes(n.get("children"), ids, depth + 1);
+                if (!n.get("children").isEmpty()) {
+                    rules = walkNodes(n.get("children"), ids, depth + 1, rules);
+                }
             }
         }
+        return rules;
     }
 
     private static void rejectSecrets(JsonNode node, int depth) {

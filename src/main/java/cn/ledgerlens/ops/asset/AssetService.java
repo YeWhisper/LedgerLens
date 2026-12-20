@@ -120,7 +120,11 @@ public class AssetService {
             requested = 0;
         } else {
             AssetRules.require(v != null, "RELEASE_VERSION");
-            version(t, k, n, v);
+            JsonNode target = version(t, k, n, v);
+            // 历史草稿和回滚目标可能早于当前的路由校验规则。
+            if ("INTENT".equals(k)) {
+                AssetRules.validate(k, n, target);
+            }
             if (action.equals("ROLLBACK")) {
                 boolean prior = mapper.fullyReleased(t, k, n, v);
                 if (!prior) {

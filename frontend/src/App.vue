@@ -2,6 +2,7 @@
 // 根组件只管理身份和导航。各业务页在退出或切换账号时卸载，一并清理轮询和事件流。
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
 import { api, clearToken, readToken, saveToken } from './shared/http.js'
+import { clearPendingPortfolios } from './review/portfolio.js'
 import { acceptCallback, beginLogin, loginWithPassword } from './session/login.js'
 import RegistrationForm from './session/RegistrationForm.vue'
 import PasswordForm from './session/PasswordForm.vue'
@@ -31,6 +32,7 @@ const active = computed(() => allowed.value.find(page => page.id === (linkedRepo
 function syncRoute() { route.value = location.hash.slice(1) }
 function resetSession() {
   clearToken()
+  if (user.value) clearPendingPortfolios(user.value)
   user.value = null
   token.value = password.value = username.value = error.value = notice.value = ''
   registering.value = false

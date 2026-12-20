@@ -9,22 +9,23 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface AccountMapper {
     /**
-     * 查询工作台是否已登记该用户名。
+     * 在预置账号的写事务中争用全库唯一的初始化标记。
      *
-     * @param username 工作台用户名
-     * @return 用户名已存在时为真，包括已停用的账号
+     * @return 首次取得标记时为一，已经初始化时为零
      */
-    boolean existsByUsername(@Param("username") String username);
+    int claimProvisioning();
+
+    /** 检查迁移后是否已由管理员手工开户，包含已停用账号。 */
+    boolean hasAccounts();
 
     /**
-     * 在本地工作台租户中创建初始账号，保留同名账号的原有配置。
+     * 在本地工作台租户中创建初始账号，工号冲突时整批回滚。
      *
      * @param username 工作台用户名
      * @param hash 密码哈希值
      * @param role 账号角色
-     * @return 新增行数，用户名已存在时为零
      */
-    int initialize(@Param("username") String username, @Param("hash") String hash, @Param("role") String role);
+    void initialize(@Param("username") String username, @Param("hash") String hash, @Param("role") String role);
 
     /**
      * 查询已启用且当前未被锁定的登录账号。

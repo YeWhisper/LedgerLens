@@ -10,14 +10,14 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface RegistrationMapper {
     /**
-     * 登记员工申请，已占用的工号不接受覆盖。
+     * 登记员工申请，仅允许原子替换本租户同一工号已满七天的申请。
      *
      * @param id 本次申请编号
      * @param tenant 工作台所属租户
      * @param username 员工工号
      * @param fullName 线下核验的姓名
      * @param hash 申请时设置的口令摘要
-     * @return 新增行数，已有待审申请时为零
+     * @return 新增或替换时为一，已有有效申请或工号属于其他租户时为零
      */
     int submit(@Param("id") UUID id, @Param("tenant") String tenant, @Param("username") String username,
         @Param("fullName") String fullName, @Param("hash") String hash);

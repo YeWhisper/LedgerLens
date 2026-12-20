@@ -43,20 +43,20 @@ import static cn.ledgerlens.gateway.execution.PlatformInput.Request;
  */
 @Service
 public class PlatformStore {
-    private final ThreadAccess threads;// 线程访问
-    private final PortfolioSnapshots research;// 研究对象快照
-    private final PolicyResearch policyResearch;// 策略研究
-    private final GatewayMapper gateway;// 网关映射
-    private final ObjectMapper mapper;// JSON映射器
-    private final JsonCodec json;// JSON编码器
-    private final RunSignals signals;// 运行信号
-    private final SubmissionLimit limit;// 提交限制
-    private final AssetRegistry assets;// 资产注册
-    private final Documents docs;// 文档
-    private final RunObservation observation;// 运行观察
-    private final BizLogger logs;// 业务日志
-    private final cn.ledgerlens.intelligence.connector.UserEntitlements entitlements;// 用户权限
-    private final org.springframework.transaction.support.TransactionTemplate tx;// 事务模板
+    private final ThreadAccess threads; // 线程访问
+    private final PortfolioSnapshots research; // 研究对象快照
+    private final PolicyResearch policyResearch; // 策略研究
+    private final GatewayMapper gateway; // 网关映射
+    private final ObjectMapper mapper; // JSON映射器
+    private final JsonCodec json; // JSON编码器
+    private final RunSignals signals; // 运行信号
+    private final SubmissionLimit limit; // 提交限制
+    private final AssetRegistry assets; // 资产注册
+    private final Documents docs; // 文档
+    private final RunObservation observation; // 运行观察
+    private final BizLogger logs; // 业务日志
+    private final cn.ledgerlens.intelligence.connector.UserEntitlements entitlements; // 用户权限
+    private final org.springframework.transaction.support.TransactionTemplate tx; // 事务模板
 
     PlatformStore(ThreadAccess threads, PortfolioSnapshots research, GatewayMapper gateway, ObjectMapper mapper,
         JsonCodec json, AssetRegistry assets, Documents docs, RunObservation observation, BizLogger logs,

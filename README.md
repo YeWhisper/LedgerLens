@@ -62,7 +62,7 @@ AAA 和 BBB 显示的权重相同，但 AAA 超了 4 分钱，BBB 刚好等于�
 
 在 IDEA 选择 **LedgerLens 本地**，运行 Spring Boot。后端从 `application.yaml` 读取 PostgreSQL 的连接配置，`accounts` 配置在启动时执行 Flyway 迁移。数据库须可连接。使用命令行时将 Spring 活动配置设为 `accounts,deepseek`。
 
-**从旧版升级。** 使用独立迁移角色时，先让旧实例停止写入，执行迁移和授权至 [V16](src/main/resources/db/migration/V16__flow_approval_wait.sql)，再启动新版服务。V15 引入账号会话等表，V16 增加流程等待的审批编号。历史暂停只在最近一次相关事件能确认当前申请时回填，升级前后请核对在途审批。[迁移顺序与回填条件](docs/部署与接口.md#升级到-v16)
+**从旧版升级。** 停止旧实例，执行迁移和授权至 [V17](src/main/resources/db/migration/V17__workbench_provisioning.sql)，再启动新版服务。V17 记录预置账号是否已初始化。若旧库已清空全部账号相关记录，请先核对[升级步骤](docs/部署与接口.md#升级到-v17)，避免重新开户。从 V16 以前的版本升级还要核对[在途审批](docs/部署与接口.md#升级到-v16)。
 
 按 [Vue 前端说明](frontend/README.md) 在 `frontend` 目录启动 Vite，然后打开 [澄衡工作台](http://127.0.0.1:5173/workbench/) 登录。持仓复核、研究助手和配置运营都在这里。Spring Boot 在 `8080` 端口提供 API。
 
@@ -72,7 +72,7 @@ AAA 和 BBB 显示的权重相同，但 AAA 超了 4 分钱，BBB 刚好等于�
 | `reviewer` 复核员 | 查看待办，独立复核报告和受保护工具申请 |
 | `operator` 运营员 | 审核注册申请，维护工具、模型、知识和工作流配置 |
 
-首次启动时，后端为三个预置账号各生成一个随机初始密码。研究员的密码保存在运行后端的用户主目录 `.ledgerlens/accounts/analyst.password`，另外两份文件按账号命名。新密码使用 PBKDF2 摘要，历史 BCrypt 摘要仍可验密。请分别把初始密码交给对应使用者，保管同目录中的 `signing.pk8`。启动时会补建缺失的预置账号，撤销这类账号的访问权限时应禁用并保留记录。
+新库首次初始化时，后端为三个预置账号各生成一个随机初始密码。研究员的密码保存在运行后端的用户主目录 `.ledgerlens/accounts/analyst.password`，另外两份文件按账号命名。新密码使用 PBKDF2 摘要，历史 BCrypt 摘要仍可验密。请分别把初始密码交给对应使用者，保管同目录中的 `signing.pk8`。初始化完成后，重启不会补建已删除的预置账号，也不会重新启用已停用的账号。
 
 员工也可在登录页点「申请注册」，提交工号、姓名和密码，保留首次申请编号。运营员在「注册审批」中查看申请，通过企业通讯录联系本人，核对工号、姓名和申请编号后分配研究员或复核员岗位。申请有效期为 7 天，审批通过后才能登录。运营员无需获取申请人的密码。
 
@@ -144,7 +144,7 @@ AAA 和 BBB 显示的权重相同，但 AAA 超了 4 分钱，BBB 刚好等于�
 
 ## PostgreSQL 里的表怎么查
 
-按 [V1 到 V16 的迁移脚本](src/main/resources/db/migration) 统计，项目共建了 **30 张业务表**。另外常见的 `flyway_schema_history` 由 Flyway 管理，用来记录哪些迁移已经执行。脚本版本号和表的数量没有一一对应关系。例如 V15 新建了 4 张账号相关表，V16 给已有的 `flow_instance` 增加了 `waiting_approval_id`。
+按 [V1 到 V17 的迁移脚本](src/main/resources/db/migration) 统计，项目共建了 **31 张业务表**。另外常见的 `flyway_schema_history` 由 Flyway 管理，用来记录哪些迁移已经执行。脚本版本号和表的数量没有一一对应关系。例如 V15 新建了 4 张账号相关表，V16 给已有的 `flow_instance` 增加了 `waiting_approval_id`。
 
 平时先看下面几个入口就够了。**查登录看 `workbench_account`，查报告看 `research_run`，查聊天看 `gw_run`。** 其他表把原始输入、执行过程和最终结果分开保存。一份报告从提交到审批会留下多条时间线记录，一次提问也可以产生很多条回复片段。
 
@@ -178,13 +178,14 @@ AAA 和 BBB 显示的权重相同，但 AAA 超了 4 分钱，BBB 刚好等于�
 | `research_run` | 一次持仓检查及其报告。保存快照编号、请求键、状态、执行结果，`parent_id` 可关联上一份报告。 |
 | `run_event` | 报告时间线，记录发生的动作、操作人、说明和时间。报告审批查这里，敏感工具审批查 `hitl_request`。 |
 
-### 其余 19 张表在什么情况下用
+### 其余 20 张表在什么情况下用
 
 | 场景 | 表名 | 用途 |
 | --- | --- | --- |
 | 账号管理 | `workbench_application` | 员工提交的待审申请，包含工号、姓名、密码摘要和提交时间。 |
 | 账号管理 | `workbench_request_limit` | 按来源统计时间窗口内的请求次数。 |
 | 账号管理 | `workbench_account_event` | 注册、审批、登录、改密和退出等操作的审计记录。 |
+| 账号管理 | `workbench_provisioning` | 全库只保留一条初始化标记，撤销预置账号后重启也不会补建。 |
 | 流程执行 | `flow_instance` | 一次流程的计划、运行状态、执行租约和结果。主流程的 `id` 对应 `gw_run.id`，等待工具审批时 `waiting_approval_id` 对应 `hitl_request.id`。 |
 | 流程执行 | `flow_step` | 一个步骤的顺序与状态。 |
 | 流程执行 | `flow_checkpoint` | 步骤内某个节点的执行次数、状态和输出，恢复时据此识别已完成的节点。 |

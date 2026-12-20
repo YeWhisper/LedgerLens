@@ -115,6 +115,41 @@ class OpsIT {
                 .containsExactly("DISABLE","ROLLBACK","PUBLISH","PUBLISH","PUBLISH");
     }
 
+    @Test void intentDraftMustRespectRuntimeLimits() {
+        var tree = json.createObjectNode();
+        var nodes = tree.putArray("nodes");
+        for (int i = 0; i < 128; i++) {
+            nodes.addObject().put("id", "rule_" + i);
+        }
+        assets.save(tenant, "INTENT", "default", "ops", new Save(0, tree));
+        nodes.addObject().put("id", "overflow");
+        assertThatThrownBy(() -> assets.save(tenant, "INTENT", "default", "ops", new Save(1, tree)))
+            .isInstanceOf(ResponseStatusException.class).hasMessageContaining("INTENT_TREE_LIMIT");
+        nodes.removeAll().addObject().put("id", "invalid.id");
+        assertThatThrownBy(() -> assets.save(tenant, "INTENT", "default", "ops", new Save(1, tree)))
+            .isInstanceOf(ResponseStatusException.class).hasMessageContaining("INVALID_INTENT_ID");
+    }
+
+    @Test void invalidLegacyIntentCannotReplaceStableVersion() {
+        var tree = json.createObjectNode();
+        var node = tree.putArray("nodes").addObject().put("id", "policy");
+        assets.save(tenant, "INTENT", "default", "ops", new Save(0, tree));
+        assets.deploy(tenant, "INTENT", "default", "ops", new Deploy(1, "PUBLISH", 1, 100, "发布稳定版"));
+        // 模拟旧版校验允许保存的草稿。
+        node.put("id", "invalid.id");
+        var mapper = ctx.getBean(AssetMapper.class);
+        mapper.saveVersion(tenant, "INTENT", "default", 2, tree.toString(), "ops");
+        mapper.advanceRevision(2, tenant, "INTENT", "default");
+        var before = assets.header(tenant, "INTENT", "default", false);
+        for (int percent : List.of(10, 100)) {
+            var deploy = new Deploy(before.revision(), "PUBLISH", 2, percent, "发布历史草稿");
+            assertThatThrownBy(() -> assets.deploy(tenant, "INTENT", "default", "ops", deploy))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("INVALID_INTENT_ID");
+        }
+        assertThat(assets.header(tenant, "INTENT", "default", false)).isEqualTo(before);
+        assertThat(assets.history(tenant, "INTENT", "default")).hasSize(1);
+    }
+
     @Test void competingSavesDoNotOverwriteDrafts() throws Exception {
         var start=new CountDownLatch(1);
         var pool=new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,

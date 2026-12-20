@@ -21,7 +21,7 @@ const breaches = computed(() => changes.value.filter(c => c.risk === '新增超�
 const visible = computed(() => changes.value.filter(c => c.instrument.includes(search.value.toUpperCase())
   && (!filter.value || c.risk === filter.value || c.movement === filter.value)))
 const active = computed(() => visible.value.find(c => c.instrument === selected.value) || visible.value[0])
-const defaultQuestion = computed(() => '请解释 ' + active.value?.instrument + ' 的权重和超限状态变化，核对两期适用制度，列出仍需确认的事项。')
+const defaultQuestion = computed(() => '请解释 ' + active.value?.instrument + ' 的权重和超限状态变化，分别按原限额与本期限额复算，核对两期适用制度，列出仍需确认的事项。')
 const signed = value => !value.startsWith('-') && /[1-9]/.test(value) ? '+' + value : value
 
 async function load(id) {
@@ -116,9 +116,9 @@ onUnmounted(() => live.abort())
         <label>研究问题<textarea v-model="question" rows="2" maxlength="3000" :placeholder="defaultQuestion" @input="evidence = null"></textarea></label>
         <div class="actions">
           <button @click="research(true)">{{ busy === 'preview' ? '检索中…' : '查制度原文' }}</button>
-          <button class="primary" @click="research(false)">{{ busy === 'submit' ? '正在提交…' : '带入研究助手 →' }}</button>
+          <button class="primary" @click="research(false)">{{ busy === 'submit' ? '正在提交…' : active.exceedsLimit ? '研究助手 · 为什么超限 →' : '带入研究助手 →' }}</button>
         </div>
-        <small class="muted">留空将使用框内问题。预览只查本地制度，发起研究时重新核对已发布版本。</small>
+        <small class="muted">留空使用框内问题。预览只查本地制度。发起研究时重新核对版本，获授权时另查参考行情，判限只用快照。</small>
         <ResearchEvidence v-if="evidence" :data="evidence" preview />
       </template>
     </fieldset>

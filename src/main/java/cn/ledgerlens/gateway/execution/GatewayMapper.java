@@ -50,6 +50,21 @@ public interface GatewayMapper extends BaseMapper<GatewayRun> {
     int enqueue(@Param("task") Submission task);
 
     /**
+     * 在当前租约下首次归档专项归因与行情，防止过期执行者覆盖接管结果。
+     * 租约接管会沿用尝试次数，因此写入还需匹配轮次，并要求尚无补充证据。
+     *
+     * @param id 网关任务编号
+     * @param tenant 任务租户
+     * @param owner 报告持有人
+     * @param attempt 当前业务尝试次数
+     * @param epoch 接管或恢复后的租约轮次
+     * @param analysis 已核验的补充证据 JSON
+     * @return 成功写入为一，证据已存在或租约失效为零
+     */
+    int archiveAnalysis(@Param("id") UUID id, @Param("tenant") String tenant, @Param("owner") String owner,
+        @Param("attempt") int attempt, @Param("epoch") int epoch, @Param("analysis") String analysis);
+
+    /**
      * 登记网关任务与挂载子流程的关联。
      *
      * @param child 子流程编号
@@ -83,14 +98,16 @@ public interface GatewayMapper extends BaseMapper<GatewayRun> {
 
     /**
      * 查询指定会话中最近完成且带有调查证据的任务。
+     * 仅向模型提供当前仍有权查看两期制度的问答，避免撤权后通过追问读回原文。
      *
      * @param thread 助手会话编号
      * @param tenant 租户标识
      * @param owner 会话所属用户标识
+     * @param scopes 本次调用允许访问的制度权限 JSON 数组
      * @return 按创建时间倒序排列的问答片段，最多 6 条
      */
     List<Map<String, Object>> recentResearch(@Param("thread") UUID thread, @Param("tenant") String tenant,
-        @Param("owner") String owner);
+        @Param("owner") String owner, @Param("scopes") String scopes);
 
     /**
      * 按创建时间倒序列出用户的助手会话。

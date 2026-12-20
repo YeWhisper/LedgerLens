@@ -165,8 +165,9 @@ public class GatewayController {
     @GetMapping("/runs/{id}/timeline")
     List<PlatformStore.Frame> timeline(JwtAuthenticationToken auth, @PathVariable UUID id,
         @RequestParam(defaultValue = "0") long after) {
-        store.state(Identity.from(auth), id);
-        return store.frames(id, after);
+        var who = Identity.from(auth);
+        store.state(who, id);
+        return store.frames(who, id, after);
     }
 
     @GetMapping(value = "/runs/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -204,7 +205,7 @@ public class GatewayController {
                         return Flux.empty();
                     }
                     var state = store.state(who, id);
-                    var page = store.frames(id, cursor.get());
+                    var page = store.frames(who, id, cursor.get());
                     if (!page.isEmpty()) {
                         // 单次查询有分页上限，重连积压的事件需要连续补读到空页。
                         watch.request();

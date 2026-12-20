@@ -68,6 +68,12 @@ public class TrustedConnections {
     // 输入只允许引用部署时注册的源站和路径。运营侧挂载新工具不能扩展服务器的出网权限。
     public Response send(String connection, String path, Caller actor, String method, Map<String, ?> args,
         Map<String, String> headers, Duration deadline) {
+        // 保留专用连接，阻止通用工具、远程知识源和试跑绕过行情映射与只读白名单。
+        boolean quote = EnterpriseTools.MARKET_CONNECTION.equals(connection);
+        if (quote && (!EnterpriseTools.QUOTE_CHANNEL.equals(actor.channel())
+            || !actor.scopes().contains(EnterpriseTools.QUOTE_SCOPE) || !"/mcp".equals(path))) {
+            throw Data.denied();
+        }
         Endpoint ep = registry.get(connection);
         if (ep == null) {
             throw Data.unavailable("CONNECTION_NOT_CONFIGURED");
@@ -104,6 +110,7 @@ public class TrustedConnections {
             default -> throw Data.bad("UNSUPPORTED_READ_ADAPTER_METHOD");
         }
         try {
+            long started = System.nanoTime();
             var response = client.send(req.build(), HttpResponse.BodyHandlers.ofInputStream());
             // 请求头超时并不限制响应体读取，关闭卡住的数据流以回收连接。
             try (InputStream in = response.body()) {
@@ -113,7 +120,7 @@ public class TrustedConnections {
                     } catch (IOException failure) {
                         FailureLog.warn(TrustedConnections.class, failure, "Connector response stream close failed");
                     }
-                }), deadline.toMillis(), TimeUnit.MILLISECONDS);
+                }), quote ? deadline.toNanos() - (System.nanoTime() - started) : deadline.toNanos(), TimeUnit.NANOSECONDS);
                 byte[] bytes;
                 try {
                     bytes = in.readNBytes(512 * 1024 + 1);

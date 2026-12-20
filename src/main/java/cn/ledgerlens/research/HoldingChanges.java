@@ -36,12 +36,14 @@ public class HoldingChanges {
             return new Comparison(options, null, current, List.of());
         }
         var previous = baseline(user, current, baselineId == null ? options.get(0).runId() : baselineId);
-        var instruments = new TreeSet<>(previous.positions().keySet());
+        var instruments = new HashSet<>(previous.positions().keySet());
         instruments.addAll(valuation.positions().keySet());
-        var changes = instruments.stream().map(code -> change(previous, valuation, code))
-            .sorted(Comparator.comparing((Change c) -> !c.risk().equals("新增超限"))
-                .thenComparing(c -> !c.exceedsLimit())
-                .thenComparing(c -> new BigDecimal(c.deltaPoints()).abs(), Comparator.reverseOrder()))
+        var changes = instruments.stream().map(code -> calculateChange(previous, valuation, code))
+            .sorted(Comparator.comparing((RankedChange c) -> !c.change().risk().equals("新增超限"))
+                .thenComparing(c -> !c.change().exceedsLimit())
+                .thenComparing(RankedChange::absoluteDelta, Comparator.reverseOrder())
+                .thenComparing(c -> c.change().instrument()))
+            .map(RankedChange::change)
             .toList();
         return new Comparison(options, previous.period(), current, changes);
     }
@@ -50,7 +52,8 @@ public class HoldingChanges {
     public Selection select(Identity user, Focus focus) {
         var current = read(user, focus.runId());
         var previous = baseline(user, current.period(), focus.baselineId());
-        return new Selection(previous.period(), current.period(), change(previous, current, focus.instrument()));
+        var selected = calculateChange(previous, current, focus.instrument());
+        return new Selection(previous.period(), current.period(), selected.change());
     }
 
     private Valuation baseline(Identity user, Period current, UUID id) {
@@ -86,7 +89,7 @@ public class HoldingChanges {
         return new Valuation(period, positions);
     }
 
-    private static Change change(Valuation previous, Valuation current, String code) {
+    private static RankedChange calculateChange(Valuation previous, Valuation current, String code) {
         BigDecimal before = previous.positions().getOrDefault(code, BigDecimal.ZERO);
         BigDecimal after = current.positions().getOrDefault(code, BigDecimal.ZERO);
         if (before.signum() == 0 && after.signum() == 0) {
@@ -101,17 +104,24 @@ public class HoldingChanges {
         String risk = isOver ? (wasOver ? "持续超限" : "新增超限") : (wasOver ? "解除超限" : "限额内");
         String movement = before.signum() == 0 ? "新增" : after.signum() == 0 ? "退出"
             : after.compareTo(before) > 0 ? "市值增加" : after.compareTo(before) < 0 ? "市值减少" : "市值不变";
-        return new Change(code, movement, before.toPlainString(), after.toPlainString(),
-            after.subtract(before).toPlainString(), percent(before, priorTotal), percent(after, total),
-            percent(delta, priorTotal.multiply(total)), risk, isOver, over(after, total, previous.period().limitPct()));
+        BigDecimal deltaPoints = percent(delta, priorTotal.multiply(total));
+        var change = new Change(code, movement, before.toPlainString(), after.toPlainString(),
+            after.subtract(before).toPlainString(), percent(before, priorTotal).toPlainString(),
+            percent(after, total).toPlainString(), deltaPoints.toPlainString(), risk, isOver,
+            over(after, total, previous.period().limitPct()));
+        return new RankedChange(change, deltaPoints.abs());
     }
 
     private static boolean over(BigDecimal value, BigDecimal total, BigDecimal limit) {
         return value.movePointRight(2).compareTo(total.multiply(limit)) > 0;
     }
 
-    private static String percent(BigDecimal value, BigDecimal total) {
-        return value.movePointRight(2).divide(total, 4, RoundingMode.HALF_UP).toPlainString();
+    private static BigDecimal percent(BigDecimal value, BigDecimal total) {
+        return value.movePointRight(2).divide(total, 4, RoundingMode.HALF_UP);
+    }
+
+    /** 按展示到四位小数的权重差绝对值排序，避免比较时反复解析文本。 */
+    private record RankedChange(Change change, BigDecimal absoluteDelta) {
     }
 
     /** 客户端只指定两份报告和一只证券。 */

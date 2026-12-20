@@ -1,6 +1,7 @@
 package cn.ledgerlens.research.execution;
 
 import cn.ledgerlens.research.Domain.*;
+import cn.ledgerlens.research.HoldingChanges;
 import cn.ledgerlens.research.execution.strategy.WorkflowStrategy;
 import cn.ledgerlens.research.execution.strategy.WorkflowStrategyRegistry;
 import cn.ledgerlens.runtime.FinancialHarness;
@@ -9,6 +10,7 @@ import io.agentscope.core.tool.Tool;
 import io.agentscope.harness.agent.HarnessAgent;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -95,6 +97,42 @@ public class AgentEngine {
 
         PortfolioSkills(Snapshot snapshot) {
             this.snapshot = snapshot;
+        }
+
+        /** 分别固定限额和权重做反事实检查，偏差使用市值原数，正值表示超限。 */
+        public static Attribution attribute(HoldingChanges.Selection selection) {
+            var previous = selection.previous();
+            var current = selection.current();
+            var change = selection.change();
+            BigDecimal before = new BigDecimal(change.previousValue());
+            BigDecimal after = new BigDecimal(change.currentValue());
+            BigDecimal limitDelta = current.limitPct().subtract(previous.limitPct());
+            // 只改限额时保留基准期分母，只改权重时沿用原限额，避免把两项变化都归给持仓。
+            boolean limitOnly = HoldingChanges.over(before, previous.total(), current.limitPct());
+            boolean weightOnly = change.exceedsPreviousLimit();
+            String reason;
+            if ("新增超限".equals(change.risk())) {
+                if (weightOnly && limitOnly) {
+                    reason = "权重上升或限额收紧，任一变化都足以触发超限。";
+                } else if (weightOnly) {
+                    reason = "即使沿用原限额，本期权重也已超限。";
+                } else if (limitOnly) {
+                    reason = "限额收紧已足以触发超限，基准权重按新限额也会超限。";
+                } else {
+                    // 例如权重从 8% 升至 11%，上限从 12% 降至 10%，两项同时变化才超限 1 个百分点。
+                    reason = "权重上升与限额收紧共同触发超限，单项变化均不足以触发。";
+                }
+            } else {
+                reason = "本期权重按原限额" + (weightOnly ? "超限" : "未超限")
+                    + "，基准权重按本期限额" + (limitOnly ? "超限" : "未超限") + "。";
+            }
+            return new Attribution("concentration-v1", HoldingChanges.gap(before, previous),
+                HoldingChanges.gap(after, current), limitDelta.toPlainString(), limitOnly, reason);
+        }
+
+        /** 按两期估值归档的限额偏差、限额变化与反事实结论，单位均为百分点。 */
+        public record Attribution(String version, String previousGap, String currentGap, String limitDelta,
+                                  boolean previousExceedsCurrentLimit, String reason) {
         }
 
         // returnDirect 在工具成功后结束本轮。金额只出现在服务端的结构化结果里。

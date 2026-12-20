@@ -13,6 +13,7 @@ import cn.ledgerlens.research.Domain;
 import cn.ledgerlens.research.PortfolioSnapshots;
 import cn.ledgerlens.sandbox.SandboxWorkspace;
 import cn.ledgerlens.shared.JsonCodec;
+import cn.ledgerlens.shared.Problem;
 
 import io.agentscope.core.tool.AgentTool;
 import io.agentscope.core.tool.Toolkit;
@@ -206,8 +207,7 @@ class PlatformWorker {
                 job.input().intentOverride(), extra, stream::signal, todo ? flow.todoTools(call) : null,
                 flow.executionMiddleware(call, todo),
                 new IntelligenceService.Attempt(job.id(), job.resumeEpoch(), job.attempt()),
-                job.investigation() == null ? null
-                    : new IntelligenceService.ResearchContext(job.investigation(), store.recentResearch(job)));
+                job.investigation() == null ? null : prepareResearch(job, caller));
         } finally {
             stream.closeText();
         }
@@ -217,6 +217,23 @@ class PlatformWorker {
                 .filter(e -> e.skill().equals("flow_decision") && e.source().equals("runtime:flow_decision"))
                 .map(IntelligenceService.Evidence::text).findFirst().orElse(null)))
             .orElseGet(() -> new Reply(out.text(), null, false));
+    }
+
+    private IntelligenceService.ResearchContext prepareResearch(PlatformStore.Job job, IntelligenceService.Caller caller) {
+        var evidence = job.investigation();
+        store.verifyResearch(job);
+        // 重试或接管沿用首次归档的归因和报价，避免同一任务因重新取价出现两套证据。
+        if (evidence.analysis() == null) {
+            if (!store.renew(job)) {
+                throw Problem.conflict("RUN_LEASE_LOST");
+            }
+            store.emit(job, "CUSTOM", Map.of("name", "research_step", "value", "已核对报告及制度，复算限额并查询可用行情"));
+            var analysis = intelligence.analyze(caller, job.id(), evidence);
+            store.archiveAnalysis(job, analysis);
+            evidence = evidence.analyzed(analysis);
+        }
+        store.emit(job, "CUSTOM", Map.of("name", "research_step", "value", "整理归因并核对引用"));
+        return new IntelligenceService.ResearchContext(evidence, store.recentResearch(job));
     }
 
     /**

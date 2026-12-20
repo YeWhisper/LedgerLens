@@ -124,9 +124,11 @@ public interface ApprovalMapper {
      * @param run 网关任务编号
      * @param tenant 租户标识
      * @param id 工具审批申请编号
-     * @return 流程所有者标识，未匹配时为空
+     * @param expiry 到期清理不等待其他实例持有的行锁，留给下一轮重试
+     * @return 流程所有者及当前等待状态，未匹配时为空
      */
-    Optional<String> lockOwner(@Param("run") UUID run, @Param("tenant") String tenant, @Param("id") UUID id);
+    Optional<Owner> lockOwner(@Param("run") UUID run, @Param("tenant") String tenant, @Param("id") UUID id,
+        @Param("expiry") boolean expiry);
 
     /**
      * 锁定审批申请关联的网关任务。
@@ -144,6 +146,10 @@ public interface ApprovalMapper {
      * @return 新增的事件行数
      */
     int appendEvent(@Param("run") UUID run, @Param("event") String event);
+
+    /** 流程及网关是否仍在为本次申请等待。 */
+    record Owner(String user, boolean waiting) {
+    }
 
     /** 工具调用对应的审批状态及可重放收据。 */
     record GateRow(UUID id, String status, String receipt) {

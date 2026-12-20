@@ -6,8 +6,11 @@ import cn.ledgerlens.intelligence.approval.HITLStore;
 import cn.ledgerlens.intelligence.connector.ApiSchema;
 import cn.ledgerlens.intelligence.connector.EnterpriseTools;
 import cn.ledgerlens.intelligence.context.KnowledgeSearch;
+import cn.ledgerlens.intelligence.context.PolicyResearch.Analysis;
+import cn.ledgerlens.intelligence.context.PolicyResearch.Investigation;
 import cn.ledgerlens.intelligence.intent.IntentPipeline;
 import cn.ledgerlens.ops.asset.AssetRegistry;
+import cn.ledgerlens.research.execution.AgentEngine.PortfolioSkills;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -54,6 +57,35 @@ public class SkillCatalog {
             }
         }
         beans = Map.copyOf(names);
+    }
+
+    /** 专项任务只执行固定的 Java 归因和可选行情读取，不加载可配置工具或模型参数。 */
+    public Analysis analyze(Caller actor, UUID run, Investigation evidence) {
+        if (!actor.scopes().contains("research")) {
+            throw Data.denied();
+        }
+        var selection = evidence.selection();
+        var risk = PortfolioSkills.attribute(selection);
+        var previous = evidence.previous();
+        var current = evidence.current();
+        String policy;
+        if (previous.clauses().isEmpty() || current.clauses().isEmpty()) {
+            policy = "制度依据不足，无法核定两期条款变化。";
+        } else if (previous.asset().equals(current.asset()) && previous.version() == current.version()) {
+            policy = "两期命中同一制度版本。";
+        } else {
+            // 两次检索都只取前三条。未命中不能解释为条款新增或废止。
+            long changed = previous.clauses().stream().filter(before -> current.clauses().stream()
+                .anyMatch(after -> before.source().equals(after.source()) && !before.text().equals(after.text())))
+                .count();
+            policy = "两期命中的制度版本不同，" + (changed > 0 ? "有 " + changed + " 条同号原文不同。"
+                : "未检出同号条款的正文变化。") + "需核对适用范围和限额条款。";
+        }
+        if (!selection.previous().policyRef().equals(selection.current().policyRef())) {
+            policy = "快照引用的制度编号发生变化。" + policy;
+        }
+        var quote = enterprise.quote(actor, run, selection.change().instrument(), selection.current().currency());
+        return new Analysis(risk, policy, quote);
     }
 
     public List<AgentTool> bind(Caller actor, UUID turn, JsonNode agent, IntentPipeline.Route route,

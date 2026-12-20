@@ -112,7 +112,8 @@ public class HoldingChanges {
         return new RankedChange(change, deltaPoints.abs());
     }
 
-    private static boolean over(BigDecimal value, BigDecimal total, BigDecimal limit) {
+    /** 按原始金额交叉相乘，等于限额时不算超限。 */
+    public static boolean over(BigDecimal value, BigDecimal total, BigDecimal limit) {
         return value.movePointRight(2).compareTo(total.multiply(limit)) > 0;
     }
 
@@ -122,6 +123,17 @@ public class HoldingChanges {
 
     /** 按展示到四位小数的权重差绝对值排序，避免比较时反复解析文本。 */
     private record RankedChange(Change change, BigDecimal absoluteDelta) {
+    }
+
+    /** 接近限额时不能把非零偏差展示成零，保留四位小数以外的首位有效数字。 */
+    public static String gap(BigDecimal value, Period period) {
+        BigDecimal total = period.total();
+        BigDecimal numerator = value.movePointRight(2).subtract(total.multiply(period.limitPct()));
+        BigDecimal rounded = numerator.divide(total, 4, RoundingMode.HALF_UP);
+        if (rounded.signum() == 0 && numerator.signum() != 0) {
+            return numerator.divide(total, new java.math.MathContext(4, RoundingMode.HALF_UP)).toPlainString();
+        }
+        return rounded.toPlainString();
     }
 
     /** 客户端只指定两份报告和一只证券。 */

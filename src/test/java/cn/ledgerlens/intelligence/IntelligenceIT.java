@@ -1,6 +1,8 @@
 package cn.ledgerlens.intelligence;
 
 import cn.ledgerlens.bootstrap.LedgerPersistence;
+import cn.ledgerlens.flow.FlowTypes;
+import cn.ledgerlens.flow.strategy.FlowDecisionTool;
 import cn.ledgerlens.intelligence.approval.HITLStore;
 import cn.ledgerlens.intelligence.context.MemoryMapper;
 import cn.ledgerlens.state.AgentStateMapper;
@@ -10,21 +12,30 @@ import cn.ledgerlens.intelligence.context.KnowledgeSearch;
 import cn.ledgerlens.intelligence.context.MemoryStore;
 import cn.ledgerlens.intelligence.skill.EntitySummary;
 import cn.ledgerlens.intelligence.skill.SkillCatalog;
+import cn.ledgerlens.observability.BizLogger;
 import cn.ledgerlens.ops.asset.AssetRegistry;
+import cn.ledgerlens.state.JdbcStateStoreFactory;
 
+import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.model.ChatResponse;
 import io.agentscope.core.model.Model;
+import io.agentscope.core.state.InMemoryAgentStateStore;
 import io.agentscope.core.tool.*;
 import java.sql.DriverManager;
 import java.util.*;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.jdbc.datasource.*;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.transaction.support.TransactionTemplate;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import static cn.ledgerlens.intelligence.IntelligenceService.*;
@@ -109,6 +120,49 @@ class IntelligenceIT {
                 "{\"permission\":\"REJECT\",\"skills\":[\"report_checklist\"]}")));
         var denied=new Caller("bank","analyst",Set.of(),"test");
         assertThatThrownBy(()->service.converse(denied,session,UUID.randomUUID(),"restricted","披露清单",null)).hasMessageContaining("SKILL_PERMISSION_DENIED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void retryCanCorrectMissingOrInvalidDecisionBeforeReplay(boolean invalidDestination) {
+        var session = UUID.randomUUID();
+        var turn = UUID.randomUUID();
+        var router = new FlowTypes.Node("router", "assistant", "决定委派目标", List.of());
+        var risk = new FlowTypes.Node("risk", "assistant", "核对集中度", List.of());
+        var plan = new FlowTypes.Plan(FlowTypes.Strategy.ROUTING, List.of(router, risk), 1);
+        var context = new FlowTypes.Context(UUID.randomUUID(), ANALYST.tenant(), ANALYST.user(), "请选择下一节点");
+        var call = new FlowTypes.Call(context, router, "decision-1", 1, Map.of(), List.of(risk.id()), "");
+        var model = mock(Model.class);
+        when(model.getModelName()).thenReturn("router");
+        var text = ChatResponse.builder().id("answer")
+            .content(List.of(TextBlock.builder().text("交给风险组").build())).build();
+        var args = Map.<String, Object>of("text", "交给风险组", "next", "unknown", "done", false);
+        var invalid = ToolUseBlock.builder().id("choice").name("flow_decision")
+            .input(args).content(Data.json(args)).build();
+        var first = invalidDestination ? ChatResponse.builder().id("invalid").content(List.of(invalid)).build() : text;
+        when(model.stream(any(), any(), any())).thenReturn(Flux.just(first)).thenReturn(Flux.just(text));
+        var stores = mock(JdbcStateStoreFactory.class);
+        when(stores.forTenant(ANALYST.tenant())).thenReturn(new InMemoryAgentStateStore());
+        var initial = new IntelligenceService(registry, memory, mock(SkillCatalog.class),
+            new IntelligenceModels(model, new MockEnvironment()), List.of(), stores, mock(BizLogger.class));
+
+        // 各次尝试使用独立的智能体状态，但共享数据库里的同一业务回合。
+        var decision = FlowDecisionTool.forCall(plan, call).orElseThrow();
+        assertThatThrownBy(() -> initial.converse(ANALYST, session, turn, router.agent(), context.question(),
+            null, List.of(decision), event -> { })).hasMessage("FLOW_DECISION_REQUIRED");
+        assertThat(memory.load(ANALYST, session, context.question()).recent()).isEmpty();
+
+        var retry = FlowDecisionTool.forCall(plan, call).orElseThrow();
+        var answer = service.converse(ANALYST, session, turn, router.agent(), context.question(), null,
+            List.of(retry), event -> { });
+        assertThat(retry.reply(null).next()).isEqualTo(risk.id());
+        var replay = FlowDecisionTool.forCall(plan, call).orElseThrow();
+        var saved = service.converse(ANALYST, session, turn, router.agent(), context.question(), null,
+            List.of(replay), event -> fail("回放不应再次调用模型"));
+        assertThat(saved).isEqualTo(answer);
+        String evidence = saved.evidence().stream().filter(e -> "runtime:flow_decision".equals(e.source()))
+            .map(Evidence::text).findFirst().orElseThrow();
+        assertThat(replay.reply(evidence)).isEqualTo(retry.reply(null));
     }
 
     @Test void routingChoiceWidgetSnapshotAndRecordedEvidenceReplay(){

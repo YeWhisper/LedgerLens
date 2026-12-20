@@ -11,6 +11,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 import static cn.ledgerlens.flow.FlowTypes.*;
@@ -186,6 +187,11 @@ public class FlowStore {
     }
 
     public void control(UUID id, String tenant, String user, boolean resume) {
+        control(id, tenant, user, resume, null);
+    }
+
+    /** 恢复时核对暂停来源，手动操作不能替代审批决定，旧审批也不能释放新的等待项。 */
+    public void control(UUID id, String tenant, String user, boolean resume, UUID approvalId) {
         tx.executeWithoutResult(s -> {
             var row = mapper.lockControl(id, tenant, user);
             if (row == null) {
@@ -193,6 +199,9 @@ public class FlowStore {
             }
             String before = row.status();
             String after = resume ? "READY" : "PAUSED";
+            if (resume && !Objects.equals(approvalId, row.waitingApprovalId())) {
+                throw conflict("FLOW_STATE_CONFLICT");
+            }
             if (after.equals(before)) {
                 return;
             }
@@ -200,7 +209,7 @@ public class FlowStore {
                 throw conflict("FLOW_STATE_CONFLICT");
             }
             // 清除 token 后，暂停前的慢调用即使较晚返回，也无法覆盖恢复后写入的结果。
-            mapper.changeStatus(after, id);
+            mapper.changeStatus(after, id, resume ? null : approvalId);
             // 子流程也有自己的租约。暂停时撤销子租约，已经完成的节点仍然命中检查点。
             mapper.changeChildren(after, id, resume ? "PAUSED" : "RUNNING", resume ? "PAUSED" : "RETRYABLE");
             event(new Context(id, tenant, user, row.question()), resume ? "RESUMED" : "PAUSED", "", "");

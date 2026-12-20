@@ -39,7 +39,8 @@ const maximum = computed(() => Math.max(1, ...(props.turn.widget?.rows || []).ma
       <div class="answer-byline"><strong>澄衡</strong><span v-if="progress" role="status">{{ progress }}</span>
         <button v-if="turn.answer && turn.state === 'DONE'" type="button" class="link" @click="copyAnswer" @blur="copyStatus = ''">{{ copyStatus || '复制回答' }}</button>
       </div>
-      <div v-if="turn.answer" class="answer-text" :class="{ streaming: turn.connection === 'live' && !turn.step && turn.state === 'RUNNING' }"
+      <div v-if="turn.answer && turn.investigation?.analysis" class="answer-text" style="white-space: pre-wrap">{{ turn.answer }}</div>
+      <div v-else-if="turn.answer" class="answer-text" :class="{ streaming: turn.connection === 'live' && !turn.step && turn.state === 'RUNNING' }"
         v-html="answerHtml"></div>
       <ResearchEvidence v-if="turn.investigation" :data="turn.investigation" :answer="turn.state === 'DONE' ? turn.answer : ''" />
       <p v-if="turn.connection === 'paused'" class="notice">请将运行编号交给复核员，审批后页面会自动继续。<br>运行编号　<code>{{ turn.runId }}</code></p>

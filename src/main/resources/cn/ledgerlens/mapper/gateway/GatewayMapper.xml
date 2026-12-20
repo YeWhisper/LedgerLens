@@ -28,6 +28,15 @@
         ON CONFLICT DO NOTHING
     </insert>
 
+    <update id="archiveAnalysis">
+        UPDATE gw_run
+        SET investigation = jsonb_set(investigation, '{analysis}', #{analysis}::jsonb)
+        WHERE id = #{id} AND tenant = #{tenant} AND owner_id = #{owner}
+            AND state = 'RUNNING' AND attempt = #{attempt} AND resume_epoch = #{epoch}
+            AND lease_until > clock_timestamp() AND investigation IS NOT NULL
+            AND investigation->>'analysis' IS NULL
+    </update>
+
     <insert id="linkChild">
         INSERT INTO gw_mount (child_id, run_id)
         VALUES (#{child}, #{run})
@@ -57,6 +66,9 @@
         FROM gw_run
         WHERE thread_id = #{thread} AND tenant = #{tenant} AND owner_id = #{owner} AND state = 'DONE'
             AND investigation IS NOT NULL
+            AND #{scopes}::jsonb @> (
+                (investigation #> '{previous,requiredScopes}') || (investigation #> '{current,requiredScopes}')
+            )
         ORDER BY created_at DESC LIMIT 6
     </select>
 

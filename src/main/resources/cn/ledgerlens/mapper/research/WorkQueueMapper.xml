@@ -11,7 +11,7 @@
         FOR UPDATE OF r SKIP LOCKED
     </select>
 
-    <update id="exhaust">
+    <update id="failLocked">
         UPDATE research_run
         SET status = 'FAILED', lease_until = NULL
         WHERE id = #{id}

@@ -68,7 +68,13 @@ export function useConversation(user) {
       } else if (name === 'retry') {
         row.step = '等待后台重试'
       } else if (name === 'widget') row.widget = value
+      // 入队事件先绑定两期证据，后续归因只补到当前轮，重连回放时也不会新增一轮对话。
       else if (name === 'holding_research') row.investigation = value
+      else if (name === 'holding_analysis' && row.investigation) row.investigation.analysis = value
+      else if (name === 'research_step') {
+        row.step = value
+        row.logs.push(value)
+      }
       else if (name === 'intent') row.logs.push('识别意图 · ' + value.intent)
       else if (name === 'gateway_warning') row.logs.push('网关提示，请复核输入')
       else if (name === 'approval_requested') row.logs.push('已提交审批 · ' + value.approvalId)

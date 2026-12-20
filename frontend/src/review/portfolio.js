@@ -25,19 +25,40 @@ export function parsePositions(csv) {
   })
 }
 
-export async function submitPortfolio(user, snapshot, signal, workflow = 'HOLDINGS_REVIEW') {
-  const key = 'ledgerlens.workbench.pending.' + JSON.stringify([user.tenant, user.user])
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(snapshot)))
-  const signature = Array.from(new Uint8Array(hash)).join('.') + (workflow === 'HOLDINGS_REVIEW' ? '' : '.' + workflow)
-  let pending = JSON.parse(sessionStorage.getItem(key) || 'null')
-  // 创建快照与提交检查是两个请求。网络中断后重用两个编号，只保存指纹，不缓存持仓明细。
-  if (pending?.signature !== signature) {
-    pending = { signature, snapshotId: crypto.randomUUID(), requestKey: crypto.randomUUID() }
-    sessionStorage.setItem(key, JSON.stringify(pending))
+const pendingPrefix = user => 'ledgerlens.workbench.pending.' + JSON.stringify([user.tenant, user.user])
+
+export function clearPendingPortfolios(user) {
+  const prefix = pendingPrefix(user)
+  for (let i = sessionStorage.length - 1; i >= 0; i--) {
+    const key = sessionStorage.key(i)
+    if (key === prefix || key?.startsWith(prefix + '.')) sessionStorage.removeItem(key)
   }
+}
+
+export async function submitPortfolio(user, snapshot, signal, workflow = 'HOLDINGS_REVIEW') {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(snapshot)))
+  signal?.throwIfAborted()
+  const signature = Array.from(new Uint8Array(hash)).join('.') + (workflow === 'HOLDINGS_REVIEW' ? '' : '.' + workflow)
+  const prefix = pendingPrefix(user)
+  // 旧版本每人只有一条记录，先按其原签名迁移，即使本次提交的是另一份报告。
+  const legacy = sessionStorage.getItem(prefix)
+  if (legacy) {
+    const previousKey = prefix + '.' + JSON.parse(legacy).signature
+    if (!sessionStorage.getItem(previousKey)) sessionStorage.setItem(previousKey, legacy)
+    sessionStorage.removeItem(prefix)
+  }
+  // 每份未确认请求独立保留两个编号，不缓存持仓明细。
+  const key = prefix + '.' + signature
+  let record = sessionStorage.getItem(key)
+  if (!record) {
+    record = JSON.stringify({ snapshotId: crypto.randomUUID(), requestKey: crypto.randomUUID() })
+    sessionStorage.setItem(key, record)
+  }
+  const pending = JSON.parse(record)
   await api('/v1/snapshots/' + pending.snapshotId, { method: 'PUT', json: snapshot, signal })
   const run = await api('/v1/runs', { method: 'POST', signal, headers: { 'Idempotency-Key': pending.requestKey },
     json: { snapshotId: pending.snapshotId, workflow, question: '请汇总组合市值并检查持仓集中度' } })
-  sessionStorage.removeItem(key)
+  // 迟到的响应不能清掉同一签名下的新一轮提交。
+  if (sessionStorage.getItem(key) === record) sessionStorage.removeItem(key)
   return run.id
 }

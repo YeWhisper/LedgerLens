@@ -1,14 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="cn.ledgerlens.security.login.AccountMapper">
-    <select id="existsByUsername" resultType="boolean">
-        SELECT EXISTS (SELECT 1 FROM workbench_account WHERE username = #{username})
+    <insert id="claimProvisioning">
+        INSERT INTO workbench_provisioning DEFAULT VALUES ON CONFLICT DO NOTHING
+    </insert>
+
+    <select id="hasAccounts" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM workbench_account)
     </select>
 
     <insert id="initialize">
         INSERT INTO workbench_account (username, tenant_id, password_hash, role_name)
         VALUES (#{username}, 'local-desk', #{hash}, #{role})
-        ON CONFLICT (username) DO NOTHING
     </insert>
 
     <select id="enabledAccount" resultType="cn.ledgerlens.security.login.AccountMapper$Account">

@@ -1,6 +1,7 @@
 package cn.ledgerlens.intelligence.intent;
 
 import cn.ledgerlens.intelligence.Data;
+import cn.ledgerlens.ops.asset.AssetRules;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.*;
@@ -22,6 +23,9 @@ public final class IntentPipeline {
 
     public static Route route(JsonNode config, String question, Map<String, String> previous,
         BiFunction<String, String, String> ask) {
+        if (config.has("nodes")) {
+            AssetRules.validateIntentTree(config);
+        }
         Map<String, String> entities = new LinkedHashMap<>();
         String query = question.strip();
         if (config.path("ner").asBoolean(true)) {
@@ -54,7 +58,7 @@ public final class IntentPipeline {
             }
         }
         var leaves = new ArrayList<Leaf>();
-        flatten(config.path("nodes"), "", List.of(), 0, leaves);
+        flatten(config.path("nodes"), "", List.of(), leaves);
         Leaf winner = null;
         String method = "PLANNER";
         if (config.path("classify").asBoolean(true)) {
@@ -79,15 +83,9 @@ public final class IntentPipeline {
             winner == null || !config.path("mapSkills").asBoolean(true) ? List.of() : winner.skills);
     }
 
-    private static void flatten(JsonNode nodes, String parent, List<String> inherited, int depth, List<Leaf> out) {
-        if (depth > 8 || nodes.size() > 128 || out.size() > 256) {
-            throw Data.bad("INTENT_TREE_LIMIT");
-        }
+    private static void flatten(JsonNode nodes, String parent, List<String> inherited, List<Leaf> out) {
         for (var node : nodes) {
             String id = node.path("id").asText();
-            if (!id.matches("[a-zA-Z0-9_-]{1,64}")) {
-                throw Data.bad("INVALID_INTENT_ID");
-            }
             String path = parent.isEmpty() ? id : parent + "." + id;
             var terms = new ArrayList<>(inherited);
             terms.addAll(Data.strings(node.path("terms")));
@@ -95,7 +93,7 @@ public final class IntentPipeline {
                 out.add(new Leaf(path, List.copyOf(terms), Data.strings(node.path("skills")),
                     node.path("priority").asInt()));
             }
-            flatten(node.path("children"), path, terms, depth + 1, out);
+            flatten(node.path("children"), path, terms, out);
         }
     }
 

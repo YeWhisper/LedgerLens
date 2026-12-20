@@ -8,6 +8,8 @@ import cn.ledgerlens.flow.FlowTypes.Node;
 import cn.ledgerlens.flow.FlowTypes.Plan;
 import cn.ledgerlens.flow.FlowTypes.Strategy;
 import cn.ledgerlens.intelligence.context.PolicyResearch;
+import cn.ledgerlens.intelligence.context.PolicyResearch.Analysis;
+import cn.ledgerlens.intelligence.connector.EnterpriseTools;
 import cn.ledgerlens.intelligence.context.PolicyResearch.Investigation;
 import cn.ledgerlens.observability.BizEvent;
 import cn.ledgerlens.observability.BizLogger;
@@ -21,6 +23,7 @@ import cn.ledgerlens.shared.JsonCodec;
 import cn.ledgerlens.shared.Problem;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,20 +43,20 @@ import static cn.ledgerlens.gateway.execution.PlatformInput.Request;
  */
 @Service
 public class PlatformStore {
-    private final ThreadAccess threads;// 线程访问
-    private final PortfolioSnapshots research;// 研究对象快照
-    private final PolicyResearch policyResearch;// 策略研究
-    private final GatewayMapper gateway;// 网关映射
-    private final ObjectMapper mapper;// JSON映射器
-    private final JsonCodec json;// JSON编码器
-    private final RunSignals signals;// 运行信号
-    private final SubmissionLimit limit;// 提交限制
-    private final AssetRegistry assets;// 资产注册
-    private final Documents docs;// 文档
-    private final RunObservation observation;// 运行观察
-    private final BizLogger logs;// 业务日志
-    private final cn.ledgerlens.intelligence.connector.UserEntitlements entitlements;// 用户权限
-    private final org.springframework.transaction.support.TransactionTemplate tx;// 事务模板
+    private final ThreadAccess threads; // 线程访问
+    private final PortfolioSnapshots research; // 研究对象快照
+    private final PolicyResearch policyResearch; // 策略研究
+    private final GatewayMapper gateway; // 网关映射
+    private final ObjectMapper mapper; // JSON映射器
+    private final JsonCodec json; // JSON编码器
+    private final RunSignals signals; // 运行信号
+    private final SubmissionLimit limit; // 提交限制
+    private final AssetRegistry assets; // 资产注册
+    private final Documents docs; // 文档
+    private final RunObservation observation; // 运行观察
+    private final BizLogger logs; // 业务日志
+    private final cn.ledgerlens.intelligence.connector.UserEntitlements entitlements; // 用户权限
+    private final org.springframework.transaction.support.TransactionTemplate tx; // 事务模板
 
     PlatformStore(ThreadAccess threads, PortfolioSnapshots research, GatewayMapper gateway, ObjectMapper mapper,
         JsonCodec json, AssetRegistry assets, Documents docs, RunObservation observation, BizLogger logs,
@@ -165,9 +168,13 @@ public class PlatformStore {
      */
     private Investigation authorizedInvestigation(Identity who, String stored) {
         var investigation = json.read(stored, Investigation.class);
-        if (!who.scopes().containsAll(investigation.previous().requiredScopes())
+        if (!who.scopes().contains("research") || !who.scopes().containsAll(investigation.previous().requiredScopes())
             || !who.scopes().containsAll(investigation.current().requiredScopes())) {
             throw new Problem(HttpStatus.FORBIDDEN, "RESEARCH_SCOPE_REQUIRED");
+        }
+        // 行情可单独撤权。历史读取时只隐藏报价，保留仍获授权的持仓归因。
+        if (investigation.analysis() != null && !who.scopes().contains(EnterpriseTools.QUOTE_SCOPE)) {
+            return investigation.analyzed(investigation.analysis().withoutQuote());
         }
         return investigation;
     }
@@ -309,7 +316,22 @@ public class PlatformStore {
 
     /** 只取本会话已完成的问题和回答，避免把其他组合的长期记忆引入当前分析。 */
     List<Map<String, Object>> recentResearch(Job job) {
-        return gateway.recentResearch(job.thread(), job.who().tenant(), job.who().user());
+        return gateway.recentResearch(job.thread(), job.who().tenant(), job.who().user(), json.write(job.who().scopes()));
+    }
+
+    void verifyResearch(Job job) {
+        checkAgents(job.who(), job.plan());
+        policyResearch.verify(job.who(), job.investigation());
+    }
+
+    /** 不在事务中等待行情。补充证据和回放事件在同一行锁下提交。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void archiveAnalysis(Job job, Analysis analysis) {
+        if (gateway.archiveAnalysis(job.id(), job.who().tenant(), job.who().user(), job.attempt(),
+            job.resumeEpoch(), json.write(analysis)) != 1) {
+            throw Problem.conflict("RUN_LEASE_LOST");
+        }
+        insert(job.id(), "CUSTOM", Map.of("name", "holding_analysis", "value", analysis));
     }
 
     public List<Map<String, Object>> threads(Identity who) {
@@ -452,9 +474,17 @@ public class PlatformStore {
         signals.appended(id);
     }
 
-    public List<Frame> frames(UUID id, long after) {
+    public List<Frame> frames(Identity who, UUID id, long after) {
         return gateway.frames(id, after).stream()
-            .map(row -> new Frame(row.id(), json.read(row.event(), JsonNode.class))).toList();
+            .map(row -> {
+                var event = json.read(row.event(), JsonNode.class);
+                // 事件保存的是取证时的原始结果，断线续传和时间线回放都要按当前权限过滤。
+                if ("holding_analysis".equals(event.path("name").asText())
+                    && !who.scopes().contains(EnterpriseTools.QUOTE_SCOPE)) {
+                    ((ObjectNode) event.path("value")).remove("quote");
+                }
+                return new Frame(row.id(), event);
+            }).toList();
     }
 
     /**

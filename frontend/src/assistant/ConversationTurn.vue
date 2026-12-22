@@ -7,12 +7,15 @@ const markdown = new MarkdownIt({ html: false, breaks: true })
 <script setup>
 import { computed, ref } from 'vue'
 import ResearchEvidence from '../shared/ResearchEvidence.vue'
-const props = defineProps({ turn: { type: Object, required: true } })
+const props = defineProps({ turn: { type: Object, required: true }, canContinue: Boolean })
+defineEmits(['continue'])
+const limited = computed(() => props.turn.state === 'DONE' &&
+  ['OUTPUT_LIMIT_REACHED', 'TEXT_LIMIT_REACHED'].includes(props.turn.answerEnd))
 const answerHtml = computed(() => markdown.render(props.turn.answer))
 const progress = computed(() => {
   const row = props.turn
   if (row.state === 'FAILED') return '执行失败'
-  if (row.state === 'DONE') return row.answer ? '' : '已结束，本轮没有正文。'
+  if (row.state === 'DONE') return row.answer || limited.value ? '' : '已结束，本轮没有正文。'
   if (row.connection === 'interrupted') return '接收已中断'
   if (row.connection === 'reconnecting') return '正在重新连接…'
   if (row.state === 'PAUSED') return '等待独立审批'
@@ -42,6 +45,11 @@ const maximum = computed(() => Math.max(1, ...(props.turn.widget?.rows || []).ma
       <div v-if="turn.answer && turn.investigation?.analysis" class="answer-text" style="white-space: pre-wrap">{{ turn.answer }}</div>
       <div v-else-if="turn.answer" class="answer-text" :class="{ streaming: turn.connection === 'live' && !turn.step && turn.state === 'RUNNING' }"
         v-html="answerHtml"></div>
+      <p v-if="limited" class="notice" role="status">
+        {{ turn.answerEnd === 'TEXT_LIMIT_REACHED' ? '回答达到单轮保存长度上限。' : '回答达到模型输出上限。' }}
+        {{ turn.investigation ? '仅展示已核验的内容。' : '回答可能尚未写完。' }}
+        <button v-if="canContinue" type="button" class="link" @click="$emit('continue')">继续生成</button>
+      </p>
       <ResearchEvidence v-if="turn.investigation" :data="turn.investigation" :answer="turn.state === 'DONE' ? turn.answer : ''" />
       <p v-if="turn.connection === 'paused'" class="notice">请将运行编号交给复核员，审批后页面会自动继续。<br>运行编号　<code>{{ turn.runId }}</code></p>
       <figure v-if="turn.widget?.rows?.length" class="answer-chart">

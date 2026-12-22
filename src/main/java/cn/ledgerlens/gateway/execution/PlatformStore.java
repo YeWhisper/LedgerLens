@@ -131,7 +131,7 @@ public class PlatformStore {
         // 检查代理
         checkAgents(who, plan);
         Plan mounted = null;
-        if (focus == null && plan.strategy() == Strategy.ONE_AGENT) {
+        if (focus == null && input.continueFrom() == null && plan.strategy() == Strategy.ONE_AGENT) {
             // 获取挂载的工作流
             var ref = assets.active(who.tenant(), "AGENT", plan.nodes().get(0).agent(), who.user())
                 .map(v -> v.path("mountedWorkflow").asText("")).orElse("");
@@ -144,7 +144,17 @@ public class PlatformStore {
         }
         final Plan pinned = mounted;
         String question = InputPrivacy.redact(input.question(), 3000);
-        var investigation = focus == null ? null : policyResearch.investigate(who, focus, question, prior);
+        Investigation investigation;
+        if (input.continueFrom() != null && prior != null) {
+            // 专项续写使用同一份归档，复核权限和版本，不重新查询行情。
+            if (prior.analysis() == null) {
+                throw Problem.conflict("CONTINUATION_UNAVAILABLE");
+            }
+            policyResearch.verify(who, prior);
+            investigation = prior;
+        } else {
+            investigation = focus == null ? null : policyResearch.investigate(who, focus, question, prior);
+        }
         // 对外授权已完成，事务只对通过审核的计划快照做入队、配额和幂等检查。
         return tx.execute(t -> enqueue(who, input, runId, fingerprint, plan, pinned, question, investigation));
     }
@@ -240,9 +250,12 @@ public class PlatformStore {
         if (gateway.activeThread(thread)) {
             throw Problem.conflict("THREAD_HAS_ACTIVE_RUN");
         }
+        if (input.continueFrom() != null) {
+            continuation(who, input.continueFrom(), id, thread);
+        }
         var persisted =
             new Request(thread, id, question, input.workflow(), input.agent(), input.documents(), input.controls(),
-                input.intentOverride(), input.snapshotId());
+                input.intentOverride(), input.snapshotId(), null, input.continueFrom());
         var parent = observation.current();
         var submission = new GatewayMapper.Submission(id, thread, who.tenant(), who.user(), fingerprint,
             json.write(persisted), json.write(who.scopes()), json.write(plan), mounted == null ? null : json.write(mounted),
@@ -257,7 +270,11 @@ public class PlatformStore {
             Map.of("messages", List.of(Map.of("id", id + "-user", "role", "user", "content", question))));
         insert(id, "STATE_SNAPSHOT", Map.of("snapshot", Map.of("state", "QUEUED", "controls", input.controls())));
         if (investigation != null) {
-            insert(id, "CUSTOM", Map.of("name", "holding_research", "value", investigation));
+            insert(id, "CUSTOM", Map.of("name", "holding_research", "value", investigation.analyzed(null)));
+            if (investigation.analysis() != null) {
+                // 行情只出现在按订阅者当前权限过滤的事件里。
+                insert(id, "CUSTOM", Map.of("name", "holding_analysis", "value", investigation.analysis()));
+            }
         }
         if ("warn".equalsIgnoreCase(decision.action())) {
             insert(id, "CUSTOM", Map.of("name", "gateway_warning", "value", Map.of("score", decision.score())));
@@ -300,13 +317,22 @@ public class PlatformStore {
     public State state(Identity who, UUID id) {
         // 轮询、事件流与回放都经过此授权入口。撤销制度权限后，不再返回含受限原文的事件或答复。
         var row = gateway.state(id, who.tenant(), who.user(), json.write(who.scopes())).orElseThrow(Problem::missing);
-        return new State(id, row.thread(), row.state(), row.result());
+        return new State(id, row.thread(), row.state(), row.result(), row.answerEnd());
+    }
+
+    GatewayMapper.Continuation continuation(Identity who, UUID source, UUID current, UUID thread) {
+        return gateway.continuation(source, current, thread, who.tenant(), who.user(), json.write(who.scopes()))
+            .orElseThrow(() -> Problem.conflict("CONTINUATION_UNAVAILABLE"));
     }
 
     public List<Map<String, Object>> history(Identity who, UUID thread) {
         threads.requireOwner(who, thread);
         var rows = gateway.history(thread, who.tenant(), who.user());
         for (var row : rows) {
+            // 已结束的轮次只回放工具名，进行中的轮次由事件流从头恢复，避免重复展示。
+            if (row.get("toolCallNames") instanceof String names) {
+                row.put("toolCallNames", json.read(names, String[].class));
+            }
             String stored = (String) row.remove("investigation");
             if (stored != null) {
                 row.put("investigation", authorizedInvestigation(who, stored));
@@ -407,6 +433,11 @@ public class PlatformStore {
 
     @Transactional(rollbackFor = Exception.class)
     public void retry(Job job) {
+        retry(job, false);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void retry(Job job, boolean cancelled) {
         if (!owned(job)) {
             return;
         }
@@ -415,7 +446,12 @@ public class PlatformStore {
             gateway.defer(job.id());
             return;
         }
-        if (job.attempt() >= 3) {
+        if (cancelled) {
+            gateway.fail(job.id());
+            insert(job.id(), "RUN_ERROR", Map.of("code", "ASSISTANT_INTERRUPTED", "message", "回答已中断"));
+            return;
+        }
+        if (job.input().continueFrom() != null || job.attempt() >= 3) {
             terminalFailure(job.id());
             return;
         }
@@ -522,8 +558,9 @@ public class PlatformStore {
      * @param threadId 该任务所属的会话编号
      * @param status 任务当前的执行状态，例如 {@code QUEUED} 表示排队中，{@code RUNNING} 表示执行中
      * @param text 任务保存的答复正文，尚无答复时为 {@code null}
+     * @param answerEnd 研究回答的结束标记，用于事件流提前关闭后的状态恢复
      */
-    public record State(UUID runId, UUID threadId, String status, String text) {
+    public record State(UUID runId, UUID threadId, String status, String text, String answerEnd) {
     }
 
     /**

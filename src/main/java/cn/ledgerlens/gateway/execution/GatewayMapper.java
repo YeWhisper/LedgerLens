@@ -86,6 +86,21 @@ public interface GatewayMapper extends BaseMapper<GatewayRun> {
         @Param("scopes") String scopes);
 
     /**
+     * 仅允许续写本会话最近一轮触顶的回答，排除本次新任务，禁止跨会话或降权后取回上下文。
+     *
+     * @param source 上一轮运行编号
+     * @param current 本次续写运行编号
+     * @param thread 会话编号
+     * @param tenant 租户标识
+     * @param owner 会话所属用户
+     * @param scopes 当前授权范围
+     * @return 上一轮问题和可展示回答，无法续写时为空
+     */
+    Optional<Continuation> continuation(@Param("source") UUID source, @Param("current") UUID current,
+        @Param("thread") UUID thread, @Param("tenant") String tenant, @Param("owner") String owner,
+        @Param("scopes") String scopes);
+
+    /**
      * 按创建时间倒序查询用户在指定会话中的任务历史。
      *
      * @param thread 助手会话编号
@@ -283,8 +298,13 @@ public interface GatewayMapper extends BaseMapper<GatewayRun> {
      * @param thread 查询到的任务所属的会话编号
      * @param state 数据库中记录的任务状态，如排队中、运行中或已完成
      * @param result 任务写回的答复正文，尚无答复时为 {@code null}
+     * @param answerEnd 研究回答的结束标记，未结束或旧记录为 null
      */
-    record RunState(UUID thread, String state, String result) {
+    record RunState(UUID thread, String state, String result, String answerEnd) {
+    }
+
+    /** 续写只使用已授权的问答，不读取工具参数或未核验的模型输出。 */
+    record Continuation(String question, String answer) {
     }
 
     /**

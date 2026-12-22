@@ -55,17 +55,18 @@ public final class AssetRules {
             case "MODEL" -> {
                 nonBlank(value, "modelName");
                 integer(value, "maxTokens", 512, 1, 128000);
-                if (value.has("temperature")) {
-                    require(
-                        value.get("temperature").isNumber() && value.get("temperature").asDouble() >= 0 && value.get(
-                            "temperature").asDouble() <= 2, "TEMPERATURE");
-                }
+                temperature(value, "temperature");
             }
             case "AGENT" -> {
                 nonBlank(value, "systemPrompt");
                 strings(value, "skills");
                 strings(value, "requiredScopes");
                 integer(value, "maxIters", 4, 1, 32);
+                if (value.has("answerMaxTokens") || value.has("answerTemperature")) {
+                    require("assistant".equals(key), "ASSISTANT_SETTINGS_ONLY");
+                    integer(value, "answerMaxTokens", 4096, 1, 4096);
+                    temperature(value, "answerTemperature");
+                }
                 if (value.has("mountedWorkflow")) {
                     identity("WORKFLOW", value.path("mountedWorkflow").asText());
                 }
@@ -234,6 +235,14 @@ public final class AssetRules {
 
     private static void oneOf(JsonNode n, String field, String... choices) {
         require(Arrays.asList(choices).contains(n.path(field).asText()), "INVALID_" + field);
+    }
+
+    private static void temperature(JsonNode value, String field) {
+        if (value.has(field)) {
+            JsonNode temperature = value.get(field);
+            require(temperature.isNumber() && temperature.asDouble() >= 0 && temperature.asDouble() <= 2,
+                "TEMPERATURE");
+        }
     }
 
     private static int integer(JsonNode n, String field, int fallback, int low, int high) {

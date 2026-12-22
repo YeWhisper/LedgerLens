@@ -143,7 +143,8 @@ class PlatformWorker {
             });
         } catch (RuntimeException failure) {
             try {
-                store.retry(job);
+                store.retry(job, job.input().workflow() == null && "assistant".equals(job.input().agent())
+                    && IntelligenceService.cancelled(failure));
             } catch (RuntimeException retryFailure) {
                 // 回写失败时保留两条异常，数据库租约到期后任务可以再次被领取。
                 if (retryFailure != failure) {
@@ -159,7 +160,8 @@ class PlatformWorker {
 
     private Reply invoke(PlatformStore.Job job, Plan plan, Call call, String excerpts, boolean root) {
         var extra = new ArrayList<AgentTool>();
-        if (job.investigation() == null && sandbox.enabled() && job.who().scopes().contains("sandbox")) {
+        if (job.input().continueFrom() == null && job.investigation() == null
+            && sandbox.enabled() && job.who().scopes().contains("sandbox")) {
             var tools = new Toolkit();
             tools.registerTool(sandbox.new Bound(job.who(), job.thread()));
             extra.add(tools.getTool("sandbox_limits"));
@@ -203,16 +205,29 @@ class PlatformWorker {
         var stream = new AgentStream(job, turn);
         IntelligenceService.Result out;
         try {
-            out = intelligence.converse(caller, job.thread(), turn, call.node().agent(), question,
-                job.input().intentOverride(), extra, stream::signal, todo ? flow.todoTools(call) : null,
-                flow.executionMiddleware(call, todo),
-                new IntelligenceService.Attempt(job.id(), job.resumeEpoch(), job.attempt()),
-                job.investigation() == null ? null : prepareResearch(job, caller));
+            var attempt = new IntelligenceService.Attempt(job.id(), job.resumeEpoch(), job.attempt());
+            var context = job.investigation() == null ? null : prepareResearch(job, caller);
+            if (job.input().continueFrom() != null) {
+                var previous = store.continuation(who, job.input().continueFrom(), job.id(), job.thread());
+                out = intelligence.continueAnswer(caller, job.thread(), turn, question, stream::signal,
+                    flow.executionMiddleware(call, false), attempt, context, previous.question(), previous.answer());
+            } else {
+                out = intelligence.converse(caller, job.thread(), turn, call.node().agent(), question,
+                    job.input().intentOverride(), extra, stream::signal, todo ? flow.todoTools(call) : null,
+                    flow.executionMiddleware(call, todo), attempt, context);
+            }
         } finally {
             stream.closeText();
         }
-        store.emit(job, "CUSTOM", Map.of("name", "intent", "value",
-            Map.of("node", call.node().id(), "intent", out.intent(), "skills", out.skills(), "route", out.route())));
+        var intent = new LinkedHashMap<String, Object>();
+        intent.put("node", call.node().id());
+        intent.put("intent", out.intent());
+        intent.put("skills", out.skills());
+        intent.put("route", out.route());
+        if (root && job.input().workflow() == null && out.answerEnd() != null) {
+            intent.put("answerEnd", out.answerEnd());
+        }
+        store.emit(job, "CUSTOM", Map.of("name", "intent", "value", intent));
         return decision.map(d -> d.reply(out.evidence().stream()
                 .filter(e -> e.skill().equals("flow_decision") && e.source().equals("runtime:flow_decision"))
                 .map(IntelligenceService.Evidence::text).findFirst().orElse(null)))

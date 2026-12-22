@@ -35,7 +35,7 @@ public interface AssetMapper {
      * @param tenant 租户标识
      * @param kind 资产类型
      * @param name 资产名称
-     * @return 最近的版本正文及作者、创建时间，最多 100 条
+     * @return 最近 100 版正文及作者、创建时间，研究助手及模型额外保留仍生效的稳定版和灰度版
      */
     List<VersionRow> versions(@Param("tenant") String tenant, @Param("kind") String kind, @Param("name") String name);
 

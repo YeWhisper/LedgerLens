@@ -25,6 +25,10 @@ const errors = {
   REPORT_NOT_IN_REVIEW: '这份报告已经处理，请刷新。',
   INDEPENDENT_REVIEWER_REQUIRED: '请由另一位复核员处理。',
   TENANT_QUEUE_FULL: '检查队列已满，请稍后重试。',
+  INVALID_answerMaxTokens: '研究助手输出上限必须是 1 至 4096 的整数。',
+  TEMPERATURE: '温度必须是 0 至 2 之间的数字。',
+  ASSISTANT_SETTINGS_ONLY: '回答上限与回答温度仅适用于研究助手。',
+  STALE_REVISION: '配置已由其他运营员更新。请重读版本并核对修改后再操作。',
   CANARY_REQUIRES_DIFFERENT_BASELINE: '灰度发布需要另一个已生效的基线版本。',
   VERSION_NEVER_FULLY_RELEASED: '只能回滚到曾经全量发布过的版本。'
 }

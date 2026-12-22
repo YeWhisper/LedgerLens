@@ -75,11 +75,17 @@ public final class PlatformInput {
      * @param intentOverride 本轮用于替换默认意图识别规则的意图树
      * @param snapshotId 供本轮分析工具读取的持仓快照编号
      * @param focus 新建研究会话时指定的两份报告和证券，后续追问沿用会话中的研究对象
+     * @param continueFrom 用户主动续写的上一轮编号，内容由服务端按会话权限读取
      */
     public record Request(UUID threadId, UUID runId, String question, String workflow, String agent, List<UUID> documents,
                    List<Widget> controls, JsonNode intentOverride, UUID snapshotId,
-                   @JsonInclude(JsonInclude.Include.NON_NULL) Focus focus) {
+                   @JsonInclude(JsonInclude.Include.NON_NULL) Focus focus,
+                   @JsonInclude(JsonInclude.Include.NON_NULL) UUID continueFrom) {
 
+        public Request(UUID threadId, UUID runId, String question, String workflow, String agent, List<UUID> documents,
+            List<Widget> controls, JsonNode intentOverride, UUID snapshotId, Focus focus) {
+            this(threadId, runId, question, workflow, agent, documents, controls, intentOverride, snapshotId, focus, null);
+        }
 
         public Request(UUID threadId, UUID runId, String question, String workflow, String agent, List<UUID> documents,
             List<Widget> controls, JsonNode intentOverride, UUID snapshotId) {
@@ -104,6 +110,11 @@ public final class PlatformInput {
             }
             documents = documents == null ? List.of() : List.copyOf(documents);
             controls = controls == null ? List.of() : List.copyOf(controls);
+            if (continueFrom != null && (threadId == null || workflow != null || !"assistant".equals(agent)
+                || snapshotId != null || !documents.isEmpty() || !controls.isEmpty()
+                || (intentOverride != null && !intentOverride.isNull()))) {
+                throw Problem.bad("INVALID_CONTINUATION");
+            }
             if (documents.size() > 4 || controls.size() > 12 || controls.stream().map(Widget::id).distinct()
                 .count() != controls.size()) {
                 throw Problem.bad("TOO_MANY_OR_DUPLICATE_BINDINGS");

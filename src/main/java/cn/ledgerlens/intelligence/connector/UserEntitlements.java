@@ -1,23 +1,23 @@
 package cn.ledgerlens.intelligence.connector;
 
-import cn.ledgerlens.observability.FailureLog;
 import cn.ledgerlens.intelligence.Data;
 import cn.ledgerlens.intelligence.IntelligenceService;
-
+import cn.ledgerlens.observability.FailureLog;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
 
 /**
  * 机构可在 JWT 和 Agent/Skill 作用域之外加一层人员授权。决定只在相同租户、人员、角色和 Agent 间复用。
- *
+ *  用户权益
  * @author LedgerLens
  * @since 2.0.0
  */
@@ -47,20 +47,23 @@ public class UserEntitlements {
         if (connection.isBlank()) {
             return;
         }
-        var caller = new IntelligenceService.Caller(tenant, user, scopes, "gateway");
-        var key = new Key(caller, agent);
+        IntelligenceService.Caller caller = new IntelligenceService.Caller(tenant, user, scopes, "gateway");
+        Key key = new Key(caller, agent);
         long now = System.nanoTime();
         Entry found;
         synchronized (cache) {
             found = cache.get(key);
         }
+        // 缓存存在时间小于2秒
         if (found != null && now - found.at() < TimeUnit.SECONDS.toNanos(2)) {
+            // 缓存命中加一
             count("cache");
             if (!found.allowed()) {
                 throw Data.denied();
             }
             return;
         }
+        // 尝试从授权服务获取结果
         boolean allowed;
         try {
             var answer =

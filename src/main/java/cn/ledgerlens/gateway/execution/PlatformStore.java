@@ -273,6 +273,7 @@ public class PlatformStore {
     private void checkAgents(Identity who, Plan plan) {
         var disabled = assets.disabled(who.tenant(), "AGENT");
         for (Node node : plan.nodes()) {
+            // 每一个节点都会检查代理权限
             entitlements.check(who.tenant(), who.user(), who.scopes(), node.agent());
             if (disabled.contains(node.agent())) {
                 throw Problem.missing();

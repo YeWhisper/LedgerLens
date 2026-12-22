@@ -2,6 +2,7 @@
 // 高风险工具的审批绑定具体运行和工具参数，与持仓报告的通过/退回分别记录。
 import { onUnmounted, ref } from 'vue'
 import { api } from '../shared/http.js'
+import { toolName } from '../shared/toolNames.js'
 const run = ref('')
 const loaded = ref('')
 const pending = ref([])
@@ -36,7 +37,9 @@ function clear() { loaded.value = ''; pending.value = []; reasons.value = {}; er
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="loaded && !pending.length" class="empty">该运行暂无待处理的审批。</p>
     <article v-for="item in pending" :key="item.id" class="stack approval">
-      <strong>{{ item.tool }}</strong><small>截止 {{ new Date(item.expiresAt).toLocaleString('zh-CN') }}</small>
+      <strong>{{ toolName(item.tool) }}</strong>
+      <code v-if="toolName(item.tool) !== item.tool">{{ item.tool }}</code>
+      <small>截止 {{ new Date(item.expiresAt).toLocaleString('zh-CN') }}</small>
       <pre>{{ JSON.stringify(item.arguments, null, 2) }}</pre>
       <label>处理理由<input v-model.trim="reasons[item.id]" maxlength="300"></label>
       <div class="actions"><button :disabled="busy || !reasons[item.id]" @click="act(item, true)">同意执行</button>

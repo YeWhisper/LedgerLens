@@ -43,8 +43,17 @@
         ON CONFLICT DO NOTHING
     </insert>
 
+    <!-- 只认最终轮次的标记。旧记录、失败和等待审批的任务均不推断为触顶。 -->
+    <sql id="answerEnd">
+        CASE WHEN state = 'DONE' THEN (
+            SELECT e.event #>> '{value,answerEnd}' FROM gw_event e
+            WHERE e.run_id = gw_run.id AND e.event->>'type' = 'CUSTOM' AND e.event->>'name' = 'intent'
+            ORDER BY e.seq DESC LIMIT 1
+        ) END
+    </sql>
+
     <select id="state" resultType="cn.ledgerlens.gateway.execution.GatewayMapper$RunState">
-        SELECT thread_id AS thread, state, result
+        SELECT thread_id AS thread, state, result, <include refid="answerEnd"/> AS "answerEnd"
         FROM gw_run
         WHERE id = #{id} AND tenant = #{tenant} AND owner_id = #{owner}
           AND (investigation IS NULL OR #{scopes}::jsonb @> (
@@ -52,10 +61,26 @@
           ))
     </select>
 
+    <select id="continuation" resultType="cn.ledgerlens.gateway.execution.GatewayMapper$Continuation">
+        SELECT payload->>'question' AS question, result AS answer
+        FROM gw_run
+        WHERE id = #{source} AND thread_id = #{thread} AND tenant = #{tenant} AND owner_id = #{owner}
+          AND #{scopes}::jsonb @> scopes
+          AND id = (SELECT id FROM gw_run WHERE thread_id = #{thread} AND tenant = #{tenant}
+                    AND owner_id = #{owner} AND id != #{current} ORDER BY created_at DESC LIMIT 1)
+          AND <include refid="answerEnd"/> IN ('OUTPUT_LIMIT_REACHED', 'TEXT_LIMIT_REACHED')
+    </select>
+
     <select id="history" resultType="java.util.LinkedHashMap">
         SELECT id AS "runId", payload->>'question' AS question, result AS answer, state,
             created_at AS "createdAt",
-            investigation::text AS investigation
+            investigation::text AS investigation,
+            <include refid="answerEnd"/> AS "answerEnd",
+            CASE WHEN state IN ('DONE', 'FAILED') THEN (
+                SELECT json_agg(e.event->>'toolCallName' ORDER BY e.seq)::text
+                FROM gw_event e
+                WHERE e.run_id = gw_run.id AND e.event->>'type' = 'TOOL_CALL_START'
+            ) END AS "toolCallNames"
         FROM gw_run
         WHERE thread_id = #{thread} AND tenant = #{tenant} AND owner_id = #{owner}
         ORDER BY created_at DESC LIMIT 100

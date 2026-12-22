@@ -133,8 +133,17 @@ final class ObservabilityMiddleware implements MiddlewareBase {
                 }
                 if (enabled.test("MODEL_USAGE")) {
                     logs.modelTokens(model.getUsage());
-                    recordEvent(BizEvent.Layer.EXECUTION, "model.usage", "ok", Map.of(
-                        "replyId", String.valueOf(model.getReplyId()), "usage", String.valueOf(model.getUsage())));
+                    var fields = new HashMap<String, String>();
+                    fields.put("replyId", String.valueOf(model.getReplyId()));
+                    // 供应商缺失用量时 SDK 可能填零；不把未知用量当作实测值。
+                    var usage = model.getUsage();
+                    if (usage != null && usage.getInputTokens() > 0) {
+                        fields.put("inputTokens", Integer.toString(usage.getInputTokens()));
+                    }
+                    if (usage != null && usage.getOutputTokens() > 0) {
+                        fields.put("outputTokens", Integer.toString(usage.getOutputTokens()));
+                    }
+                    recordEvent(BizEvent.Layer.EXECUTION, "model.usage", "ok", fields);
                 }
             } else if (event instanceof ToolResultStartEvent tool) {
                 String id = tool.getToolCallId();

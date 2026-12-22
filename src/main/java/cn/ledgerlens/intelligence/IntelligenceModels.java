@@ -27,6 +27,7 @@ import java.util.*;
  */
 @Component
 public class IntelligenceModels {
+    private static final int ASSISTANT_MAX_TOKENS = 4096;
     private static final Duration AUXILIARY_TIMEOUT = Duration.ofSeconds(7);
     private static final int AUXILIARY_TOKEN_LIMIT = 420;
     private static final int AUXILIARY_TEXT_LIMIT = 8000;
@@ -51,6 +52,22 @@ public class IntelligenceModels {
 
     boolean offline() {
         return env.matchesProfiles("demo & !deepseek");
+    }
+
+    /** 研究回答独立于持仓分派的短输出预算，显式配置可按模型能力收紧上限。 */
+    static int assistantMaxTokens(JsonNode config) {
+        return Math.max(1, Math.min(ASSISTANT_MAX_TOKENS, config.path("maxTokens").asInt(ASSISTANT_MAX_TOKENS)));
+    }
+
+    /** 仅覆盖本次研究回答；模型的显式上限始终有效，未设置温度时沿用提供方或模型版本的配置。 */
+    static GenerateOptions answerOptions(JsonNode agent, JsonNode model) {
+        int ceiling = assistantMaxTokens(model);
+        int tokens = Math.max(1, Math.min(ceiling, agent.path("answerMaxTokens").asInt(ceiling)));
+        var options = GenerateOptions.builder().stream(true).maxTokens(tokens);
+        if (agent.has("answerTemperature")) {
+            options.temperature(agent.get("answerTemperature").asDouble());
+        }
+        return options.build();
     }
 
     Model choose(JsonNode config, List<String> selected) {

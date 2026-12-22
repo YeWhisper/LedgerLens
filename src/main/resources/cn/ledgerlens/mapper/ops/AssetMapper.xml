@@ -16,10 +16,20 @@
     </select>
 
     <select id="versions" resultType="cn.ledgerlens.ops.asset.AssetMapper$VersionRow">
-        SELECT version, body, author, created
-        FROM ops_version
-        WHERE tenant = #{tenant} AND kind = #{kind} AND name = #{name}
-        ORDER BY version DESC LIMIT 100
+        (SELECT version, body, author, created
+         FROM ops_version
+         WHERE tenant = #{tenant} AND kind = #{kind} AND name = #{name}
+         ORDER BY version DESC LIMIT 100)
+        <if test="kind == 'MODEL' or (kind == 'AGENT' and name == 'assistant')">
+            <!-- 长期未发布或回滚后，仍需展示最近 100 版之外的稳定版和灰度版。 -->
+            UNION ALL
+            SELECT v.version, v.body, v.author, v.created
+            FROM ops_asset a
+            JOIN ops_version v ON (v.tenant, v.kind, v.name) = (a.tenant, a.kind, a.name)
+            WHERE a.tenant = #{tenant} AND a.kind = #{kind} AND a.name = #{name}
+              AND v.version IN (a.stable, a.candidate) AND v.version &lt;= a.latest - 100
+            ORDER BY version DESC
+        </if>
     </select>
 
     <select id="releases" resultType="cn.ledgerlens.ops.asset.AssetService$Release">

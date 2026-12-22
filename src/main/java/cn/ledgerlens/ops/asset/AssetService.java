@@ -121,8 +121,8 @@ public class AssetService {
         } else {
             AssetRules.require(v != null, "RELEASE_VERSION");
             JsonNode target = version(t, k, n, v);
-            // 历史草稿和回滚目标可能早于当前的路由校验规则。
-            if ("INTENT".equals(k)) {
+            // 历史草稿和回滚目标可能早于当前的路由或研究助手参数校验规则。
+            if ("INTENT".equals(k) || ("AGENT".equals(k) && "assistant".equals(n))) {
                 AssetRules.validate(k, n, target);
             }
             if (action.equals("ROLLBACK")) {

@@ -1,10 +1,15 @@
 import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import { api, request } from '../shared/http.js'
+import { toolName } from '../shared/toolNames.js'
 import { followRun, threadStorageKey } from './runStream.js'
 
+function toolLog(name) {
+  return '调用工具 · ' + toolName(name)
+}
+
 function turn(data) {
-  return { ...data, answer: data.answer || '', cursor: '0', connection: '', step: '', logs: [],
-    messages: new Map(), widget: null, todos: [], todoRevision: 0 }
+  return { ...data, answer: data.answer || '', cursor: '0', connection: '', step: '',
+    logs: (data.toolCallNames || []).map(toolLog), messages: new Map(), widget: null, todos: [], todoRevision: 0 }
 }
 
 export function useConversation(user) {
@@ -54,7 +59,7 @@ export function useConversation(user) {
       row.step = ''
       row.state = 'RUNNING'
     } else if (type === 'STEP_STARTED' || type === 'TOOL_CALL_START') {
-      row.step = type === 'STEP_STARTED' ? '执行步骤 · ' + event.stepName : '调用工具 · ' + event.toolCallName
+      row.step = type === 'STEP_STARTED' ? '执行步骤 · ' + event.stepName : toolLog(event.toolCallName)
       row.logs.push(row.step)
     } else if (type === 'RUN_ERROR') {
       row.logs.push(event.message || '执行失败')
@@ -75,7 +80,10 @@ export function useConversation(user) {
         row.step = value
         row.logs.push(value)
       }
-      else if (name === 'intent') row.logs.push('识别意图 · ' + value.intent)
+      else if (name === 'intent') {
+        row.answerEnd = value.answerEnd
+        row.logs.push('识别意图 · ' + value.intent)
+      }
       else if (name === 'gateway_warning') row.logs.push('网关提示，请复核输入')
       else if (name === 'approval_requested') row.logs.push('已提交审批 · ' + value.approvalId)
       else if (name === 'flow' && (value.phase === 'TODO_CHANGED' ||
@@ -94,7 +102,11 @@ export function useConversation(user) {
       })
       if (signal.aborted) return
       row.state = state.status
-      if (state.status === 'DONE') row.answer = state.text ?? row.answer
+      if (state.status === 'DONE') {
+        row.answer = state.text ?? row.answer
+        // 正常收尾沿用事件中的标记，断线后以运行状态接口的完整结果为准。
+        if ('answerEnd' in state) row.answerEnd = state.answerEnd
+      }
       row.messages.clear()
       row.step = ''
       row.connection = ''
@@ -133,7 +145,7 @@ export function useConversation(user) {
     phase.value = 'submitting'
     error.value = ''
     const focused = turns.value.some(row => row.investigation)
-    const { file, ...fields } = focused ? { question: draft.question, agent: 'assistant' } : draft
+    const { file, ...fields } = focused && !draft.continueFrom ? { question: draft.question, agent: 'assistant' } : draft
     try {
       const signature = JSON.stringify([threadId.value, fields])
       if (pending?.signature !== signature || pending.file !== file) {
@@ -146,7 +158,7 @@ export function useConversation(user) {
       }
       const ticket = await api('/v2/runs', { method: 'POST', signal, json: {
         ...fields, threadId: threadId.value, runId: pending.id, documents: pending.documents,
-        controls: focused ? [] : [{ id: 'exposure', kind: 'bar', label: '头寸占比', choices: [] }]
+        controls: focused || fields.continueFrom ? [] : [{ id: 'exposure', kind: 'bar', label: '头寸占比', choices: [] }]
       } })
       if (signal.aborted) return
       pending = null

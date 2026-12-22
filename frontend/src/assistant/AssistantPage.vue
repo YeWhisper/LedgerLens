@@ -41,8 +41,12 @@ function choose(id) {
 function submit(draft, accepted) {
   void send(draft, () => {
     followBottom.value = true
-    accepted()
+    accepted?.()
   })
+}
+function continueAnswer(row) {
+  if (row !== active.value || phase.value !== 'idle' || row.state !== 'DONE') return
+  submit({ question: '继续生成', continueFrom: row.runId, agent: 'assistant' })
 }
 // 阅读旧消息时保留位置。只有原本停在底部才跟随新片段。
 watch(() => [turns.value.length, active.value?.answer, active.value?.step, active.value?.state, active.value?.widget], async () => {
@@ -80,7 +84,8 @@ watch(() => [turns.value.length, active.value?.answer, active.value?.step, activ
             {{ example }}<span aria-hidden="true">↗</span>
           </button>
         </div>
-        <ConversationTurn v-for="row in turns" :key="row.runId" :turn="row" />
+        <ConversationTurn v-for="row in turns" :key="row.runId" :turn="row"
+          :can-continue="row === active && phase === 'idle'" @continue="continueAnswer(row)" />
       </div>
       <div class="conversation-footer">
         <button v-if="!followBottom && turns.length" class="link" @click="scrollToLatest">跳到最新消息 ↓</button>

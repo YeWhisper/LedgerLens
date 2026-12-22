@@ -5,6 +5,7 @@ import cn.ledgerlens.intelligence.context.KnowledgeSearch;
 import cn.ledgerlens.intelligence.intent.IntentPipeline;
 import cn.ledgerlens.intelligence.skill.SkillCatalog;
 import cn.ledgerlens.ops.AssetProbe;
+import cn.ledgerlens.ops.asset.AssetRegistry;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
@@ -82,12 +83,13 @@ class ExecutionProbes {
     AssetProbe modelExecutionProbe() {
         return probe("MODEL",
             (draft, input) -> Map.of("mode", "model-config", "modelName", draft.path("modelName").asText(),
-                "effectiveMaxTokens", Math.max(64, Math.min(4096, draft.path("maxTokens").asInt(600))), "temperature",
+                "effectiveMaxTokens", Math.max(64, Math.min(4096, draft.path("maxTokens").asInt(600))),
+                "assistantMaxTokens", IntelligenceModels.assistantMaxTokens(draft), "temperature",
                 Math.max(0, Math.min(2, draft.path("temperature").asDouble(0.2)))));
     }
 
     @Bean
-    AssetProbe agentExecutionProbe(SkillCatalog catalog) {
+    AssetProbe agentExecutionProbe(SkillCatalog catalog, AssetRegistry registry) {
         return new AssetProbe() {
             public String type() {
                 return "AGENT";
@@ -102,8 +104,21 @@ class ExecutionProbes {
                 var route = new IntentPipeline.Route("", Map.of(), "preview", "PLANNER", List.of());
                 var visible = catalog.bind(actor, UUID.randomUUID(), draft, route, e -> {
                 }, null, null, null);
-                return Data.JSON.valueToTree(Map.of("mode", "tool-registration", "permitted", true, "visibleTools",
-                    visible.stream().map(t -> t.getName()).toList()));
+                var output = Data.JSON.createObjectNode().put("mode", "tool-registration").put("permitted", true);
+                output.set("visibleTools", Data.JSON.valueToTree(visible.stream().map(t -> t.getName()).toList()));
+                if ("assistant".equals(key)) {
+                    // 按预演者的灰度分组取模型版本，仅读取生成参数，不构建客户端或发起推理。
+                    var model = registry.active(tenant, "MODEL", draft.path("model").asText("default"), user)
+                        .orElseGet(Data.JSON::createObjectNode);
+                    var options = IntelligenceModels.answerOptions(draft, model);
+                    output.put("answerMaxTokens", options.getMaxTokens());
+                    if (options.getTemperature() != null) {
+                        output.put("answerTemperature", options.getTemperature());
+                    } else if (!model.isEmpty()) {
+                        output.put("answerTemperature", model.path("temperature").asDouble(0.2));
+                    }
+                }
+                return output;
             }
         };
     }
